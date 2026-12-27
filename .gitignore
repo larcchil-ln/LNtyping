@@ -17,3 +17,8 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+# Kunci rahasia, jangan pernah di-commit
+*.jks
+*.keystore
+keystore-rahasia.txt
