@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -147,22 +148,11 @@ fun WelcomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFF1A1815),
-                        border = BorderStroke(1.5.dp, settings.accentColor.copy(alpha = 0.85f)),
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "LN",
-                                fontFamily = PlayfairDisplayFontFamily,
-                                color = settings.accentColor,
-                                fontSize = 15.sp,
-                                letterSpacing = 0.5.sp,
-                            )
-                        }
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.lntyping_icon),
+                        contentDescription = "LNtyping",
+                        modifier = Modifier.size(40.dp).clip(CircleShape),
+                    )
                     Text(
                         text = "DIGITAL TYPEWRITER",
                         style = MaterialTheme.typography.labelSmall,

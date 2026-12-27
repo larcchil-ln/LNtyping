@@ -339,13 +339,172 @@ object RichTextHelper {
             }
             return TextFieldValue(a.removeRange(from, to), TextRange(from))
         }
-        val at = cursor - 1
-        if (b.length == a.length + 1 && old.selection.start == at && at >= 0 && b[at] == '\n' &&
-            b.removeRange(at, at + 1) == a
+        // Plain insertion (typing, Enter, paste) at the old cursor.
+        val at = old.selection.start
+        val added = b.length - a.length
+        if (added > 0 && at >= 0 && at <= a.length && cursor in at..(at + added) &&
+            b.startsWith(a.substring(0, at)) && b.substring(at + added) == a.substring(at)
         ) {
-            return handleReturn(a, at)
+            val inserted = b.substring(at, at + added)
+            val target = linkExit(a, at, inserted)
+            if (inserted == "\n") return handleReturn(a, target)
+            if (target != at) {
+                return TextFieldValue(
+                    a.substring(0, target) + inserted + a.substring(target),
+                    TextRange(target + (cursor - at)),
+                )
+            }
         }
         return new
+    }
+
+    /** Text typed at the edge of a link goes outside it; a line break never splits a link. */
+    private fun linkExit(text: String, at: Int, inserted: String): Int {
+        val link = parse(text).spans.firstOrNull { it.kind == LINK && at >= it.start && at < it.close }
+            ?: return at
+        return when {
+            at >= link.end -> link.close
+            '\n' in inserted -> if (at == link.start) link.open else link.close
+            at == link.start -> link.open
+            else -> at
+        }
+    }
+
+    private class Atom(
+        val raw: String,
+        val from: Int,
+        val visibleFrom: Int,
+        var marks: Set<String>,
+    )
+
+    private val formatOrder = listOf("__", "**", "*")
+
+    /**
+     * "Normal" button: removes Bold / Italic / Underline from the selection. With only a cursor,
+     * it steps out of the formatted run being typed, or clears the run the cursor is in.
+     */
+    fun clearFormatting(value: TextFieldValue): TextFieldValue {
+        val text = value.text
+        val from = value.selection.min.coerceIn(0, text.length)
+        val to = value.selection.max.coerceIn(0, text.length)
+        val markup = parse(text)
+        val formats = markup.spans.filter { it.kind != LINK }
+        var s = from
+        var e = to
+        if (from == to) {
+            for (marker in formatOrder) {
+                val n = marker.length
+                if (from - n >= 0 && from + n <= text.length &&
+                    text.substring(from - n, from + n) == marker + marker &&
+                    (from - n until from + n).none { markup.hidden[it] }
+                ) {
+                    return TextFieldValue(text.removeRange(from - n, from + n), TextRange(from - n))
+                }
+            }
+            var out = from
+            while (true) {
+                out = formats.firstOrNull { it.end == out }?.close ?: break
+            }
+            if (out != from) return value.copy(selection = TextRange(out), composition = null)
+            val around = formats.filter { from >= it.start && from <= it.end }
+            if (around.isEmpty()) return value
+            s = around.minOf { it.start }
+            e = around.maxOf { it.end }
+        }
+        if (formats.none { it.open < e && s < it.close }) return value
+
+        // Widen to whole formatted runs so no marker is left without its partner.
+        var regionStart = s
+        var regionEnd = e
+        var grown = true
+        while (grown) {
+            grown = false
+            markup.spans.forEach {
+                if (it.open < regionEnd && regionStart < it.close &&
+                    (it.open < regionStart || it.close > regionEnd)
+                ) {
+                    regionStart = minOf(regionStart, it.open)
+                    regionEnd = maxOf(regionEnd, it.close)
+                    grown = true
+                }
+            }
+        }
+
+        val attachments = attachmentRegex.findAll(text).associateBy { it.range.first }
+        val links = markup.spans.filter { it.kind == LINK }.associateBy { it.open }
+        val atoms = mutableListOf<Atom>()
+        var i = regionStart
+        while (i < regionEnd) {
+            val link = links[i]
+            val attachment = attachments[i]
+            when {
+                attachment != null -> {
+                    atoms += Atom(attachment.value, i, i, emptySet())
+                    i = attachment.range.last + 1
+                }
+                link != null -> {
+                    val marks = formats.filter { it.start <= link.open && link.close <= it.end }
+                        .map { it.kind }.toSet()
+                    var raw = text.substring(link.open, link.close)
+                    if (link.start < e && s < link.end) {
+                        val label = (link.start until link.end).filter { !markup.hidden[it] }
+                            .joinToString("") { text[it].toString() }
+                        raw = "[" + label + text.substring(link.end, link.close)
+                    }
+                    atoms += Atom(raw, link.open, link.start, marks)
+                    i = link.close
+                }
+                markup.hidden[i] && text[i] != '\n' -> i++
+                else -> {
+                    val marks = formats.filter { i >= it.start && i < it.end }.map { it.kind }.toSet()
+                    atoms += Atom(text[i].toString(), i, i, marks)
+                    i++
+                }
+            }
+        }
+        atoms.forEach { if (it.visibleFrom >= s && it.visibleFrom < e) it.marks = emptySet() }
+
+        val out = StringBuilder()
+        val starts = IntArray(atoms.size)
+        fun emit(first: Int, last: Int, level: Int) {
+            if (level == formatOrder.size) {
+                for (k in first until last) {
+                    starts[k] = out.length
+                    out.append(atoms[k].raw)
+                }
+                return
+            }
+            val mark = formatOrder[level]
+            var k = first
+            while (k < last) {
+                val on = mark in atoms[k].marks
+                var next = k + 1
+                while (next < last && (mark in atoms[next].marks) == on) next++
+                if (on) out.append(mark)
+                emit(k, next, level + 1)
+                if (on) out.append(mark)
+                k = next
+            }
+        }
+        emit(0, atoms.size, 0)
+
+        fun moved(offset: Int): Int {
+            val k = atoms.indexOfLast { it.from <= offset }
+            if (k < 0) return regionStart
+            val inside = (offset - atoms[k].from).coerceAtMost(atoms[k].raw.length)
+            return regionStart + starts[k] + inside
+        }
+
+        fun movedEnd(offset: Int): Int {
+            val k = atoms.indexOfLast { it.from < offset }
+            if (k < 0) return regionStart
+            val inside = (offset - atoms[k].from).coerceAtMost(atoms[k].raw.length)
+            return regionStart + starts[k] + inside
+        }
+
+        val result = text.substring(0, regionStart) + out + text.substring(regionEnd)
+        val selection = if (from == to) TextRange(moved(from)) else TextRange(moved(s), movedEnd(e))
+        return TextFieldValue(result, selection)
     }
 
     private fun handleReturn(text: String, cursor: Int): TextFieldValue {

@@ -1,5 +1,10 @@
 package com.example
 
+import com.example.util.DocumentImporter
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -65,7 +70,6 @@ class MainActivity : ComponentActivity() {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val documents by viewModel.documents.collectAsStateWithLifecycle()
             val quotes by viewModel.quotes.collectAsStateWithLifecycle()
-            val widgetPrefs by viewModel.widgetPreferences.collectAsStateWithLifecycle()
             val context = LocalContext.current
             val clipboardManager = LocalClipboardManager.current
             val snackbarHostState = remember { SnackbarHostState() }
@@ -145,13 +149,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val importScope = rememberCoroutineScope()
             val importTxtLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument(),
             ) { uri ->
                 if (uri != null) {
-                    DocumentExporter.readTextFile(context, uri)
-                        .onSuccess { (title, content) -> viewModel.importDocument(title, content) }
-                        .onFailure { err -> viewModel.notifyMessage("Import failed: ${err.message}") }
+                    viewModel.notifyMessage("Mengimpor file…")
+                    importScope.launch {
+                        withContext(Dispatchers.IO) { DocumentImporter.read(context, uri) }
+                            .onSuccess { (title, content) -> viewModel.importDocument(title, content) }
+                            .onFailure { err -> viewModel.notifyMessage("Import gagal: ${err.message}") }
+                    }
                 }
             }
 
@@ -245,13 +253,16 @@ class MainActivity : ComponentActivity() {
                                         onTextAlignmentChange = { align ->
                                             viewModel.updateSettings { it.copy(textAlignment = align) }
                                         },
+                                        onTitleStyleChange = { style ->
+                                            uiState.activeDocument?.let { viewModel.updateTitleStyle(it.id, style) }
+                                        },
                                         onTitleAlignmentChange = { align ->
                                             viewModel.updateSettings { it.copy(titleAlignment = align) }
                                         },
                                         onExportTxt = { exportTxtLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "txt")) },
                                         onExportMarkdown = { exportMdLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "md")) },
                                         onExportPdf = { exportPdfLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "pdf")) },
-                                        onImportTxt = { importTxtLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*")) },
+                                        onImportTxt = { importTxtLauncher.launch(arrayOf("*/*")) },
                                         onCopyEntireDocument = { copyFullDocument() },
                                         onPrintDocument = { triggerPrint() },
                                         onNotify = { viewModel.notifyMessage(it) },
@@ -266,7 +277,7 @@ class MainActivity : ComponentActivity() {
                                         onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                                         onBack = { viewModel.navigateTo(AppScreen.EDITOR) },
                                         onCreateNew = { viewModel.startNewDocument() },
-                                        onImportTxt = { importTxtLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*")) },
+                                        onImportTxt = { importTxtLauncher.launch(arrayOf("*/*")) },
                                         onOpenWidgets = { viewModel.navigateTo(AppScreen.WIDGET_STUDIO) },
                                         onOpenDocument = { viewModel.openDocument(it) },
                                         onShareDocument = { doc -> viewModel.openShareStudio(targetDoc = doc) },
@@ -290,12 +301,7 @@ class MainActivity : ComponentActivity() {
                                 AppScreen.WIDGET_STUDIO -> {
                                     WidgetStudioScreen(
                                         settings = settings,
-                                        widgetPrefs = widgetPrefs,
-                                        documents = documents,
-                                        quotes = quotes,
                                         onBack = { viewModel.navigateTo(AppScreen.EDITOR) },
-                                        onSaveWidgetPrefs = { viewModel.saveWidgetPreferences(it) },
-                                        onRefreshWidgets = { viewModel.refreshWidgets() },
                                         onNotify = { viewModel.notifyMessage(it) },
                                     )
                                 }
@@ -315,7 +321,7 @@ class MainActivity : ComponentActivity() {
                             onExportTxt = { exportTxtLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "txt")) },
                             onExportMarkdown = { exportMdLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "md")) },
                             onExportPdf = { exportPdfLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "pdf")) },
-                            onImportTxt = { importTxtLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*")) },
+                            onImportTxt = { importTxtLauncher.launch(arrayOf("*/*")) },
                             onCopyDocument = { copyFullDocument() },
                             onPrintDocument = { triggerPrint() },
                         )

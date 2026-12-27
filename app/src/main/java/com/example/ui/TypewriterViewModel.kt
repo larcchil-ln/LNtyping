@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.model.TitleStyle
 import android.app.Application
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -11,15 +12,12 @@ import com.example.data.DocumentEntity
 import com.example.data.DocumentRepository
 import com.example.data.QuoteEntity
 import com.example.data.SettingsRepository
-import com.example.data.WidgetPreferences
-import com.example.data.WidgetPreferencesRepository
 import com.example.model.TypewriterPreset
 import com.example.model.TypewriterSettings
 import com.example.util.NetworkStatusMonitor
 import com.example.util.RichTextHelper
 import com.example.util.TextStats
 import com.example.util.UndoRedoHistory
-import com.example.widget.WidgetSyncHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -74,7 +72,6 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
     private val database = AppDatabase.getInstance(application)
     private val documentRepository = DocumentRepository(database.documentDao(), database.quoteDao())
     private val settingsRepository = SettingsRepository(application)
-    private val widgetPrefsRepository = WidgetPreferencesRepository(application)
     private val networkMonitor = NetworkStatusMonitor(application)
     val soundEngine = TypewriterSoundEngine()
 
@@ -98,8 +95,6 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
     val quotes: StateFlow<List<QuoteEntity>> = documentRepository.allQuotes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val widgetPreferences: StateFlow<WidgetPreferences> = widgetPrefsRepository.preferencesFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), WidgetPreferences())
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val snackbarEvents = _snackbarEvents.asSharedFlow()
@@ -207,7 +202,6 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
             val newDoc = documentRepository.createDocument(initialTitle, initialContent)
             updateSettings { it.copy(hasCompletedWelcome = true, lastDocumentId = newDoc.id) }
             setActiveDocument(newDoc, navigateToEditor = true)
-            refreshWidgets()
             _snackbarEvents.tryEmit("New draft ready")
         }
     }
@@ -390,7 +384,6 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
     private suspend fun persistTitle(documentId: Long, rawTitle: String) {
         val cleanTitle = rawTitle.trim().ifBlank { "Untitled Draft" }
         documentRepository.renameDocument(documentId, cleanTitle)
-        refreshWidgets()
     }
 
     private suspend fun persistContent(content: String) {
@@ -413,7 +406,6 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
             activeDocument = updated,
             saveStatus = if (_uiState.value.isOnline) SaveStatus.SAVED else SaveStatus.OFFLINE,
         )
-        refreshWidgets()
     }
 
     fun saveNow() {
@@ -435,7 +427,6 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
                     activeDocument = active.copy(title = trimmed, updatedAt = System.currentTimeMillis()),
                 )
             }
-            refreshWidgets()
             _snackbarEvents.tryEmit("Renamed to \"$trimmed\"")
         }
     }
@@ -463,6 +454,15 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun updateTitleStyle(documentId: Long, style: TitleStyle) {
+        val encoded = style.encode()
+        val active = _uiState.value.activeDocument
+        if (active != null && active.id == documentId) {
+            _uiState.value = _uiState.value.copy(activeDocument = active.copy(titleStyle = encoded))
+        }
+        viewModelScope.launch { documentRepository.setTitleStyle(documentId, encoded) }
+    }
+
     fun toggleFavorite(documentId: Long, currentlyFavorite: Boolean) {
         val next = !currentlyFavorite
         viewModelScope.launch {
@@ -486,8 +486,7 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
                 sourceTitle = sourceTitle.ifBlank { _uiState.value.activeDocument?.title ?: "" },
                 isFavorite = true,
             )
-            refreshWidgets()
-            _snackbarEvents.tryEmit("Saved to favorite quotes & synced widgets")
+            _snackbarEvents.tryEmit("Saved to favorite quotes")
         }
     }
 
@@ -501,7 +500,6 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
                 updateSettings { it.copy(lastDocumentId = next.id) }
                 setActiveDocument(next, navigateToEditor = false)
             }
-            refreshWidgets()
             _snackbarEvents.tryEmit("Document deleted")
         }
     }
@@ -512,20 +510,8 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
             val imported = documentRepository.createDocument(title, content)
             updateSettings { it.copy(hasCompletedWelcome = true, lastDocumentId = imported.id) }
             setActiveDocument(imported, navigateToEditor = true)
-            refreshWidgets()
             _snackbarEvents.tryEmit("Imported \"$title\"")
         }
-    }
-
-    fun saveWidgetPreferences(prefs: WidgetPreferences) {
-        viewModelScope.launch {
-            widgetPrefsRepository.save(prefs)
-            refreshWidgets()
-        }
-    }
-
-    fun refreshWidgets() {
-        WidgetSyncHelper.refreshAll(getApplication())
     }
 
     fun notifyMessage(message: String) {

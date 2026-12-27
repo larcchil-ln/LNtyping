@@ -16,7 +16,7 @@
     <string name="delete">Delete</string>
     <string name="rename">Rename</string>
     <string name="save">Save</string>
-    <string name="import_txt">Import TXT</string>
+    <string name="import_txt">Import file</string>
     <string name="export_txt">Export as TXT</string>
     <string name="export_md">Export as Markdown</string>
     <string name="export_pdf">Export as PDF</string>
@@ -25,9 +25,5 @@
     <string name="empty_documents_title">Your desk is clear</string>
     <string name="empty_documents_subtitle">Begin a new draft or import a plain text file to start writing.</string>
     <string name="typing_placeholder">Begin typing...</string>
-    <string name="widget_daily_quote_desc">Displays a curated or saved daily quote on your home screen.</string>
-    <string name="widget_my_writing_desc">Shows an excerpt from your selected draft and opens it directly.</string>
-    <string name="widget_quick_write_desc">Opens a fresh blank LNtyping sheet with one tap.</string>
-    <string name="widget_favorite_quote_desc">Displays your favorite saved quotation.</string>
-    <string name="widget_writing_clock_desc">Shows the current time paired with a quiet writing excerpt.</string>
+    <string name="widget_note_desc">Catatan bergaya mesin tik yang bisa diedit langsung dari home screen.</string>
 </resources>

@@ -12,8 +12,8 @@ android {
     applicationId = "com.aistudio.lntyping.kvwzrp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 4
-    versionName = "3.3"
+    versionCode = 5
+    versionName = "3.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -94,6 +94,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  implementation(libs.pdfbox.android)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 

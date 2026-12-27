@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# pdfbox-android: optional JPEG2000 codec is not bundled (text import does not need it)
+-dontwarn com.gemalto.jp2.**

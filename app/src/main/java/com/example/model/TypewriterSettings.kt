@@ -71,6 +71,48 @@ enum class TypewriterFont(
         displayName = "Playfair Display",
         subtitle = "High-contrast editorial display",
         fontRes = R.font.playfair_display,
+    ),
+    CRIMSON_TEXT(
+        id = "crimson_text",
+        displayName = "Crimson Text",
+        subtitle = "Klasik, buku lama",
+        fontRes = R.font.crimson_text,
+    ),
+    LORA(
+        id = "lora",
+        displayName = "Lora",
+        subtitle = "Klasik modern",
+        fontRes = R.font.lora,
+    ),
+    GELASIO(
+        id = "gelasio",
+        displayName = "Gelasio",
+        subtitle = "Mirip Georgia",
+        fontRes = R.font.gelasio,
+    ),
+    LIBERATION_SERIF(
+        id = "liberation_serif",
+        displayName = "Liberation Serif",
+        subtitle = "Normal, mirip Times New Roman",
+        fontRes = R.font.liberation_serif,
+    ),
+    LIBERATION_SANS(
+        id = "liberation_sans",
+        displayName = "Liberation Sans",
+        subtitle = "Normal, mirip Arial",
+        fontRes = R.font.liberation_sans,
+    ),
+    CARLITO(
+        id = "carlito",
+        displayName = "Carlito",
+        subtitle = "Normal, mirip Calibri",
+        fontRes = R.font.carlito,
+    ),
+    OPEN_SANS(
+        id = "open_sans",
+        displayName = "Open Sans",
+        subtitle = "Normal, bersih",
+        fontRes = R.font.open_sans,
     );
 
     fun toFontFamily(): FontFamily = FontFamily(Font(fontRes, FontWeight.Normal))

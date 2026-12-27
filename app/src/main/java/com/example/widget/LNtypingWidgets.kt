@@ -6,20 +6,11 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.os.Build
+import android.net.Uri
 import android.view.View
 import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
-import com.example.data.AppDatabase
-import com.example.data.WidgetPreferences
-import com.example.data.WidgetPreferencesRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import java.util.Calendar
 
 object LNtypingWidgetActions {
     const val EXTRA_ACTION_TYPE = "lntyping_widget_action"
@@ -28,248 +19,127 @@ object LNtypingWidgetActions {
     const val EXTRA_DOCUMENT_ID = "lntyping_document_id"
 }
 
-private fun buildPendingIntent(
-    context: Context,
-    requestCode: Int,
-    actionType: String,
-    documentId: Long = -1L,
-): PendingIntent {
-    val intent = Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        putExtra(LNtypingWidgetActions.EXTRA_ACTION_TYPE, actionType)
-        if (documentId > 0L) {
-            putExtra(LNtypingWidgetActions.EXTRA_DOCUMENT_ID, documentId)
+enum class WidgetBackground(val label: String, val drawable: Int, val ink: Long) {
+    AGED("Kertas tua", R.drawable.widget_bg_aged, 0xFF3A2A18),
+    KRAFT("Kraft", R.drawable.widget_bg_kraft, 0xFF24170B),
+    LINED("Bergaris", R.drawable.widget_bg_lined, 0xFF2E261C),
+    AIRMAIL("Pos udara", R.drawable.widget_bg_airmail, 0xFF22344F),
+    LEDGER("Buku kas", R.drawable.widget_bg_ledger, 0xFF23301F),
+    NIGHT("Malam", R.drawable.widget_bg_night, 0xFFF1E6CC),
+}
+
+enum class WidgetFont(val label: String, val viewId: Int) {
+    TYPEWRITER("Mesin tik", R.id.widget_text_type),
+    SERIF("Klasik", R.id.widget_text_serif),
+    SCRIPT("Tulisan tangan", R.id.widget_text_script),
+}
+
+data class NoteWidgetData(
+    val text: String = "",
+    val background: WidgetBackground = WidgetBackground.AGED,
+    val font: WidgetFont = WidgetFont.TYPEWRITER,
+)
+
+/** One small record per widget placed on the home screen. */
+object NoteWidgetStore {
+    private fun prefs(context: Context) = context.getSharedPreferences("note_widgets", Context.MODE_PRIVATE)
+
+    fun load(context: Context, id: Int): NoteWidgetData {
+        val p = prefs(context)
+        return NoteWidgetData(
+            text = p.getString("text_$id", "").orEmpty(),
+            background = WidgetBackground.entries.firstOrNull { it.name == p.getString("bg_$id", null) }
+                ?: WidgetBackground.AGED,
+            font = WidgetFont.entries.firstOrNull { it.name == p.getString("font_$id", null) }
+                ?: WidgetFont.TYPEWRITER,
+        )
+    }
+
+    fun save(context: Context, id: Int, data: NoteWidgetData) {
+        prefs(context).edit()
+            .putString("text_$id", data.text)
+            .putString("bg_$id", data.background.name)
+            .putString("font_$id", data.font.name)
+            .apply()
+    }
+
+    fun delete(context: Context, id: Int) {
+        prefs(context).edit().remove("text_$id").remove("bg_$id").remove("font_$id").apply()
+    }
+}
+
+private const val ACTION_PREVIOUS = "com.example.widget.PREVIOUS_BACKGROUND"
+private const val ACTION_NEXT = "com.example.widget.NEXT_BACKGROUND"
+private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+class NoteWidgetProvider : AppWidgetProvider() {
+
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        appWidgetIds.forEach { render(context, appWidgetManager, it) }
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        appWidgetIds.forEach { NoteWidgetStore.delete(context, it) }
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val step = when (intent.action) {
+            ACTION_PREVIOUS -> -1
+            ACTION_NEXT -> 1
+            else -> return super.onReceive(context, intent)
         }
+        val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        val data = NoteWidgetStore.load(context, id)
+        val all = WidgetBackground.entries
+        val next = all[(data.background.ordinal + step + all.size) % all.size]
+        NoteWidgetStore.save(context, id, data.copy(background = next))
+        render(context, AppWidgetManager.getInstance(context), id)
     }
-    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    return PendingIntent.getActivity(context, requestCode, intent, flags)
-}
 
-object WidgetSyncHelper {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    companion object {
+        fun ids(context: Context): IntArray = AppWidgetManager.getInstance(context)
+            .getAppWidgetIds(ComponentName(context, NoteWidgetProvider::class.java))
 
-    private val curatedDailyQuotes = listOf(
-        "Every great page begins with a single quiet keystroke." to "LNtyping Studio",
-        "Write without editing. Shape it only after the ink dries." to "LNtyping Studio",
-        "Simplicity is the hardest sentence to leave untouched." to "LNtyping Studio",
-        "A dark desk and a warm lamp turn silence into language." to "LNtyping Studio",
-        "Your draft does not need to be finished to be honest." to "LNtyping Studio",
-    )
-
-    fun refreshAll(context: Context) {
-        scope.launch {
-            val manager = AppWidgetManager.getInstance(context)
-            val appCtx = context.applicationContext
-            val db = AppDatabase.getInstance(appCtx)
-            val prefs = WidgetPreferencesRepository(appCtx).getSnapshot()
-            val docs = db.documentDao().getAllSnapshot()
-            val favQuotes = db.quoteDao().getFavoritesSnapshot()
-
-            val targetDoc = docs.firstOrNull { it.id == prefs.selectedDocumentId } ?: docs.firstOrNull()
-            val dayIdx = Calendar.getInstance().get(Calendar.DAY_OF_YEAR)
-            val dailyQuote = if (favQuotes.isNotEmpty()) {
-                val q = favQuotes[dayIdx % favQuotes.size]
-                q.text to (q.author.ifBlank { q.sourceTitle.ifBlank { "Saved Quote" } })
-            } else {
-                curatedDailyQuotes[dayIdx % curatedDailyQuotes.size]
+        fun render(context: Context, manager: AppWidgetManager, id: Int) {
+            val data = NoteWidgetStore.load(context, id)
+            val ink = data.background.ink.toInt()
+            val views = RemoteViews(context.packageName, R.layout.widget_note)
+            views.setImageViewResource(R.id.widget_bg, data.background.drawable)
+            WidgetFont.entries.forEach { font ->
+                views.setViewVisibility(font.viewId, if (font == data.font) View.VISIBLE else View.GONE)
+                views.setTextViewText(font.viewId, data.text.ifBlank { "Ketuk untuk menulis…" })
+                views.setTextColor(font.viewId, ink)
             }
+            listOf(R.id.widget_prev, R.id.widget_edit, R.id.widget_new, R.id.widget_next)
+                .forEach { views.setTextColor(it, ink) }
 
-            val favoriteQuote = favQuotes.firstOrNull { it.id == prefs.selectedQuoteId }
-                ?: favQuotes.firstOrNull()
+            val edit = Intent(context, WidgetEditActivity::class.java)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .setData(Uri.parse("lntyping://widget/$id/edit"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            val editIntent = PendingIntent.getActivity(context, id, edit, FLAGS)
+            WidgetFont.entries.forEach { views.setOnClickPendingIntent(it.viewId, editIntent) }
+            views.setOnClickPendingIntent(R.id.widget_edit, editIntent)
 
-            // 1. Daily Quote
-            val dqIds = manager.getAppWidgetIds(ComponentName(appCtx, DailyQuoteWidgetProvider::class.java))
-            dqIds.forEach { id ->
-                manager.updateAppWidget(
-                    id,
-                    buildDailyQuoteViews(appCtx, id, prefs, dailyQuote.first, dailyQuote.second),
-                )
-            }
+            val write = Intent(context, MainActivity::class.java)
+                .putExtra(LNtypingWidgetActions.EXTRA_ACTION_TYPE, LNtypingWidgetActions.ACTION_QUICK_WRITE)
+                .setData(Uri.parse("lntyping://widget/$id/new"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            views.setOnClickPendingIntent(R.id.widget_new, PendingIntent.getActivity(context, id, write, FLAGS))
 
-            // 2. My Writing
-            val mwIds = manager.getAppWidgetIds(ComponentName(appCtx, MyWritingWidgetProvider::class.java))
-            mwIds.forEach { id ->
-                manager.updateAppWidget(
-                    id,
-                    buildMyWritingViews(appCtx, id, prefs, targetDoc?.id ?: -1L, targetDoc?.title, targetDoc?.content?.let { com.example.util.RichTextHelper.toPlain(it) }, targetDoc?.wordCount ?: 0),
-                )
-            }
-
-            // 3. Quick Write
-            val qwIds = manager.getAppWidgetIds(ComponentName(appCtx, QuickWriteWidgetProvider::class.java))
-            qwIds.forEach { id ->
-                manager.updateAppWidget(id, buildQuickWriteViews(appCtx, id, prefs))
-            }
-
-            // 4. Favorite Quote
-            val fqIds = manager.getAppWidgetIds(ComponentName(appCtx, FavoriteQuoteWidgetProvider::class.java))
-            fqIds.forEach { id ->
-                val text = favoriteQuote?.text ?: "Save any passage from the editor or Share Studio to pin it here."
-                val author = favoriteQuote?.author?.ifBlank { favoriteQuote.sourceTitle } ?: "LNtyping"
-                manager.updateAppWidget(id, buildFavoriteQuoteViews(appCtx, id, prefs, text, author))
-            }
-
-            // 5. Writing Clock
-            val wcIds = manager.getAppWidgetIds(ComponentName(appCtx, WritingClockWidgetProvider::class.java))
-            wcIds.forEach { id ->
-                val excerpt = targetDoc?.content?.let { com.example.util.RichTextHelper.toPlain(it) }?.trim()?.take(110)?.ifBlank { null }
-                    ?: dailyQuote.first
-                manager.updateAppWidget(
-                    id,
-                    buildWritingClockViews(appCtx, id, prefs, targetDoc?.id ?: -1L, excerpt),
-                )
-            }
+            fun slide(action: String): PendingIntent = PendingIntent.getBroadcast(
+                context,
+                id,
+                Intent(context, NoteWidgetProvider::class.java)
+                    .setAction(action)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                    .setData(Uri.parse("lntyping://widget/$id/$action")),
+                FLAGS,
+            )
+            views.setOnClickPendingIntent(R.id.widget_prev, slide(ACTION_PREVIOUS))
+            views.setOnClickPendingIntent(R.id.widget_next, slide(ACTION_NEXT))
+            manager.updateAppWidget(id, views)
         }
-    }
-
-    private fun applyBg(views: RemoteViews, prefs: WidgetPreferences) {
-        views.setInt(R.id.widget_root, "setBackgroundColor", prefs.resolvedBgHex.toInt())
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            views.setViewOutlinePreferredRadiusDimen(R.id.widget_root, android.R.dimen.system_app_widget_background_radius)
-        }
-    }
-
-    private fun buildDailyQuoteViews(
-        context: Context,
-        widgetId: Int,
-        prefs: WidgetPreferences,
-        quoteText: String,
-        author: String,
-    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_daily_quote).apply {
-        applyBg(this, prefs)
-        val textColor = prefs.resolvedTextHex.toInt()
-        val accent = prefs.resolvedAccentHex.toInt()
-        val muted = prefs.resolvedMutedHex.toInt()
-        setTextColor(R.id.widget_label, accent)
-        setTextViewText(R.id.widget_quote_text, "“$quoteText”")
-        setTextColor(R.id.widget_quote_text, textColor)
-        setTextViewText(R.id.widget_author, "— $author")
-        setTextColor(R.id.widget_author, muted)
-        setTextColor(R.id.widget_brand, accent)
-        setViewVisibility(R.id.widget_brand, if (prefs.showBranding) View.VISIBLE else View.GONE)
-        setOnClickPendingIntent(
-            R.id.widget_root,
-            buildPendingIntent(context, widgetId + 1000, LNtypingWidgetActions.ACTION_OPEN_DOCUMENT),
-        )
-    }
-
-    private fun buildMyWritingViews(
-        context: Context,
-        widgetId: Int,
-        prefs: WidgetPreferences,
-        docId: Long,
-        title: String?,
-        content: String?,
-        words: Int,
-    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_my_writing).apply {
-        applyBg(this, prefs)
-        val textColor = prefs.resolvedTextHex.toInt()
-        val accent = prefs.resolvedAccentHex.toInt()
-        val muted = prefs.resolvedMutedHex.toInt()
-        setTextViewText(R.id.widget_doc_title, title?.ifBlank { "Untitled Draft" } ?: "Untitled Draft")
-        setTextColor(R.id.widget_doc_title, accent)
-        val excerpt = content?.trim()?.take(180)?.ifBlank { null } ?: "Tap to open your sheet and continue writing."
-        setTextViewText(R.id.widget_doc_excerpt, excerpt)
-        setTextColor(R.id.widget_doc_excerpt, textColor)
-        setTextViewText(R.id.widget_doc_meta, "$words words · Tap to open")
-        setTextColor(R.id.widget_doc_meta, muted)
-        setTextColor(R.id.widget_brand, muted)
-        setViewVisibility(R.id.widget_brand, if (prefs.showBranding) View.VISIBLE else View.GONE)
-        setOnClickPendingIntent(
-            R.id.widget_root,
-            buildPendingIntent(context, widgetId + 2000, LNtypingWidgetActions.ACTION_OPEN_DOCUMENT, docId),
-        )
-    }
-
-    private fun buildQuickWriteViews(
-        context: Context,
-        widgetId: Int,
-        prefs: WidgetPreferences,
-    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_quick_write).apply {
-        applyBg(this, prefs)
-        setTextColor(R.id.widget_quick_badge, prefs.resolvedAccentHex.toInt())
-        setTextColor(R.id.widget_quick_title, prefs.resolvedTextHex.toInt())
-        setTextColor(R.id.widget_brand, prefs.resolvedMutedHex.toInt())
-        setViewVisibility(R.id.widget_brand, if (prefs.showBranding) View.VISIBLE else View.GONE)
-        setOnClickPendingIntent(
-            R.id.widget_root,
-            buildPendingIntent(context, widgetId + 3000, LNtypingWidgetActions.ACTION_QUICK_WRITE),
-        )
-    }
-
-    private fun buildFavoriteQuoteViews(
-        context: Context,
-        widgetId: Int,
-        prefs: WidgetPreferences,
-        quoteText: String,
-        author: String,
-    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_favorite_quote).apply {
-        applyBg(this, prefs)
-        setTextColor(R.id.widget_fav_label, prefs.resolvedAccentHex.toInt())
-        setTextViewText(R.id.widget_fav_text, "“$quoteText”")
-        setTextColor(R.id.widget_fav_text, prefs.resolvedTextHex.toInt())
-        setTextViewText(R.id.widget_fav_author, author.ifBlank { "LNtyping" })
-        setTextColor(R.id.widget_fav_author, prefs.resolvedMutedHex.toInt())
-        setTextColor(R.id.widget_brand, prefs.resolvedAccentHex.toInt())
-        setViewVisibility(R.id.widget_brand, if (prefs.showBranding) View.VISIBLE else View.GONE)
-        setOnClickPendingIntent(
-            R.id.widget_root,
-            buildPendingIntent(context, widgetId + 4000, LNtypingWidgetActions.ACTION_OPEN_DOCUMENT),
-        )
-    }
-
-    private fun buildWritingClockViews(
-        context: Context,
-        widgetId: Int,
-        prefs: WidgetPreferences,
-        docId: Long,
-        excerpt: String,
-    ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_writing_clock).apply {
-        applyBg(this, prefs)
-        val textColor = prefs.resolvedTextHex.toInt()
-        val accent = prefs.resolvedAccentHex.toInt()
-        setTextColor(R.id.widget_clock, textColor)
-        setTextColor(R.id.widget_date, accent)
-        setTextViewText(R.id.widget_clock_excerpt, excerpt)
-        setTextColor(
-            R.id.widget_clock_excerpt,
-            Color.argb(215, Color.red(textColor), Color.green(textColor), Color.blue(textColor)),
-        )
-        setTextColor(R.id.widget_brand, accent)
-        setViewVisibility(R.id.widget_brand, if (prefs.showBranding) View.VISIBLE else View.GONE)
-        setOnClickPendingIntent(
-            R.id.widget_root,
-            buildPendingIntent(context, widgetId + 5000, LNtypingWidgetActions.ACTION_OPEN_DOCUMENT, docId),
-        )
-    }
-}
-
-class DailyQuoteWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetSyncHelper.refreshAll(context)
-    }
-}
-
-class MyWritingWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetSyncHelper.refreshAll(context)
-    }
-}
-
-class QuickWriteWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetSyncHelper.refreshAll(context)
-    }
-}
-
-class FavoriteQuoteWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetSyncHelper.refreshAll(context)
-    }
-}
-
-class WritingClockWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetSyncHelper.refreshAll(context)
     }
 }

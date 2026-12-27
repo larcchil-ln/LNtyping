@@ -455,7 +455,7 @@ private fun StudioExperienceSection(
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     ExportActionTile(
         title = "Android Home Screen Widgets",
-        subtitle = "Customize & pin Daily Quote, My Writing, Quick Write, Clock & more",
+        subtitle = "Catatan vintage yang bisa diedit di home screen",
         icon = Icons.Default.Widgets,
         accentColor = settings.accentColor,
         onClick = onOpenWidgetStudio,
@@ -487,7 +487,7 @@ private fun ExportSettingsSection(
     ExportActionTile(stringResource(R.string.export_txt), "Plain text preserving all line breaks", Icons.Default.Description, settings.accentColor, onExportTxt)
     ExportActionTile(stringResource(R.string.export_md), "Markdown document with title heading", Icons.Default.FileDownload, settings.accentColor, onExportMarkdown)
     ExportActionTile(stringResource(R.string.export_pdf), "Styled multi-page PDF matching your paper & font", Icons.Default.FileDownload, settings.accentColor, onExportPdf)
-    ExportActionTile(stringResource(R.string.import_txt), "Open a .txt or .md file into a new draft", Icons.Default.FileUpload, settings.accentColor, onImportTxt)
+    ExportActionTile(stringResource(R.string.import_txt), "PDF, Word, Excel, PowerPoint, ODT, RTF, HTML, TXT", Icons.Default.FileUpload, settings.accentColor, onImportTxt)
     ExportActionTile(stringResource(R.string.copy_document), "Copy full draft text to your clipboard", Icons.Default.ContentCopy, settings.accentColor, onCopyDocument)
     ExportActionTile(stringResource(R.string.print_document), "Send formatted typewriter pages to any printer", Icons.Default.Print, settings.accentColor, onPrintDocument)
 }

@@ -45,6 +45,9 @@ interface DocumentDao {
     @Query("UPDATE documents SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
 
+    @Query("UPDATE documents SET titleStyle = :style WHERE id = :id")
+    suspend fun setTitleStyle(id: Long, style: String)
+
     @Query("DELETE FROM documents WHERE id = :id")
     suspend fun deleteById(id: Long)
 

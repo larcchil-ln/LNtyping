@@ -1,5 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
+import com.example.ui.components.TitleStyleSheet
+import com.example.model.TypewriterFont
+import com.example.model.TitleStyle
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.material.icons.filled.FormatClear
+import androidx.compose.material.icons.filled.Close
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.ui.window.Dialog
@@ -196,6 +205,7 @@ fun EditorScreen(
     onSaveNow: () -> Unit,
     onRenameDocument: (String) -> Unit,
     onInlineTitleChange: (String) -> Unit,
+    onTitleStyleChange: (TitleStyle) -> Unit,
     onToggleFavorite: () -> Unit,
     onSaveSelectedQuote: (String) -> Unit,
     onOpenDocuments: () -> Unit,
@@ -223,14 +233,13 @@ fun EditorScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val focusRequester = remember { FocusRequester() }
-    val titleFocusRequester = remember { FocusRequester() }
     val scrollState = rememberScrollState()
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showInsertLinkDialog by remember { mutableStateOf(false) }
     var showIconPickerSheet by remember { mutableStateOf(false) }
-    var isTitleFocused by remember { mutableStateOf(false) }
+    var showTitleSheet by remember(uiState.activeDocument?.id) { mutableStateOf(false) }
 
     var selectedImage by remember(uiState.activeDocument?.id) { mutableStateOf(-1) }
     var viewingImage by remember { mutableStateOf<RichAttachment?>(null) }
@@ -258,7 +267,11 @@ fun EditorScreen(
 
     // Back returns to the document library instead of leaving the app.
     BackHandler {
-        if (selectedImage >= 0) selectedImage = -1 else onOpenDocuments()
+        when {
+            selectedImage >= 0 -> selectedImage = -1
+            formatBarOpen -> formatBarOpen = false
+            else -> onOpenDocuments()
+        }
     }
     // Focus the page on open so the blinking cursor is visible right away.
     LaunchedEffect(uiState.activeDocument?.id) {
@@ -293,22 +306,8 @@ fun EditorScreen(
     }
     val activeDocId = uiState.activeDocument?.id
     val activeDocTitle = uiState.activeDocument?.title ?: ""
-    var inlineTitleValue by remember(activeDocId) {
-        mutableStateOf(
-            TextFieldValue(
-                text = activeDocTitle,
-                selection = TextRange(activeDocTitle.length),
-            ),
-        )
-    }
-    LaunchedEffect(activeDocId, activeDocTitle, isTitleFocused) {
-        if (!isTitleFocused && inlineTitleValue.text != activeDocTitle) {
-            inlineTitleValue = TextFieldValue(
-                text = activeDocTitle,
-                selection = TextRange(activeDocTitle.length),
-            )
-        }
-    }
+    val titleStyle = TitleStyle.decode(uiState.activeDocument?.titleStyle.orEmpty())
+
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var viewportHeightPx by remember { mutableFloatStateOf(600f) }
     var writingAreaWidthPx by remember { mutableFloatStateOf(600f) }
@@ -468,21 +467,11 @@ fun EditorScreen(
                         .testTag("nav_documents_button"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = onDeskColor.copy(alpha = 0.06f),
-                        border = BorderStroke(1.dp, settings.accentColor.copy(alpha = 0.78f)),
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "LN",
-                                fontFamily = PlayfairDisplayFontFamily,
-                                color = settings.accentColor,
-                                fontSize = 13.sp,
-                            )
-                        }
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.lntyping_icon),
+                        contentDescription = "LNtyping",
+                        modifier = Modifier.size(34.dp).clip(CircleShape),
+                    )
                 }
 
                 Column(
@@ -763,13 +752,24 @@ fun EditorScreen(
                                 EditorTextAlignment.RIGHT -> Alignment.CenterStart
                                 else -> Alignment.CenterEnd
                             }
+                            val titleFont = TypewriterFont.entries.firstOrNull { it.id == titleStyle.fontId }
+                            val titleFamily = remember(titleFont, fontFamily) {
+                                titleFont?.toFontFamily() ?: fontFamily
+                            }
+                            val titleSize = settings.fontSizeSp * titleStyle.sizePercent / 100f
                             val titleTextStyle = TextStyle(
-                                fontFamily = fontFamily,
-                                fontSize = (settings.fontSizeSp * 1.18f).coerceIn(17f, 30f).sp,
-                                lineHeight = (settings.fontSizeSp * 1.45f).coerceIn(22f, 38f).sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = inkColor.copy(alpha = 0.88f),
-                                letterSpacing = 0.8.sp,
+                                fontFamily = titleFamily,
+                                fontSize = titleSize.sp,
+                                lineHeight = (titleSize * 1.25f).sp,
+                                fontWeight = if (titleStyle.bold) FontWeight.Bold else FontWeight.Normal,
+                                fontStyle = if (titleStyle.italic) FontStyle.Italic else FontStyle.Normal,
+                                textDecoration = if (titleStyle.underline) TextDecoration.Underline else TextDecoration.None,
+                                color = if (titleStyle.colorHex == 0L) {
+                                    inkColor.copy(alpha = 0.88f)
+                                } else {
+                                    Color(titleStyle.colorHex)
+                                },
+                                letterSpacing = (titleStyle.spacingPercent / 100f).em,
                                 textAlign = settings.titleAlignment.toComposeTextAlign(),
                                 textDirection = TextDirection.Ltr,
                             )
@@ -792,53 +792,22 @@ fun EditorScreen(
                                     )
                                 }
 
-                                BasicTextField(
-                                    value = inlineTitleValue,
-                                    onValueChange = { next ->
-                                        val cleaned = next.text.replace("\n", " ").replace("\r", "")
-                                        val clamped = next.copy(
-                                            text = cleaned,
-                                            selection = TextRange(
-                                                next.selection.start.coerceIn(0, cleaned.length),
-                                                next.selection.end.coerceIn(0, cleaned.length),
-                                            ),
-                                        )
-                                        inlineTitleValue = clamped
-                                        onInlineTitleChange(cleaned)
-                                    },
-                                    readOnly = settings.showVirtualKeyboard,
-                                    textStyle = titleTextStyle,
-                                    cursorBrush = SolidColor(settings.accentColor),
-                                    keyboardOptions = KeyboardOptions(
-                                        capitalization = KeyboardCapitalization.Words,
-                                        imeAction = ImeAction.Next,
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onNext = { focusRequester.requestFocus() },
-                                        onDone = { focusRequester.requestFocus() },
+                                Text(
+                                    text = activeDocTitle.ifBlank { stringResource(R.string.untitled_document) },
+                                    style = titleTextStyle.copy(
+                                        color = if (activeDocTitle.isBlank() || activeDocTitle == "Untitled Draft") {
+                                            titleTextStyle.color.copy(alpha = 0.30f)
+                                        } else {
+                                            titleTextStyle.color
+                                        },
                                     ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .focusRequester(titleFocusRequester)
-                                        .onFocusChanged { state -> isTitleFocused = state.isFocused }
-                                        .testTag("inline_title_input"),
-                                    decorationBox = { innerTitleField ->
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            contentAlignment = titleBoxAlignment,
-                                            propagateMinConstraints = true,
-                                        ) {
-                                            if (inlineTitleValue.text.isEmpty()) {
-                                                Text(
-                                                    text = stringResource(R.string.untitled_document),
-                                                    style = titleTextStyle.copy(color = inkColor.copy(alpha = 0.30f)),
-                                                    textAlign = settings.titleAlignment.toComposeTextAlign(),
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                            innerTitleField()
+                                        .clickable(onClickLabel = "Edit judul") {
+                                            keyboardController?.hide()
+                                            showTitleSheet = true
                                         }
-                                    },
+                                        .testTag("inline_title_input"),
                                 )
 
                                 // Delicate divider under title honoring alignment
@@ -900,9 +869,6 @@ fun EditorScreen(
                                         bodyTopPx = it.positionInRoot().y
                                         bodyLeftPx = it.positionInRoot().x
                                     }
-                                    .onFocusChanged { state ->
-                                        if (state.isFocused) isTitleFocused = false
-                                    }
                                     .testTag("typewriter_editor_input"),
                                 decorationBox = { innerTextField ->
                                     Box(
@@ -925,7 +891,7 @@ fun EditorScreen(
                                                 drawContent()
                                                 // readOnly hides the system cursor, so draw one for the typewriter keyboard.
                                                 val layout = textLayoutResult
-                                                if (settings.showVirtualKeyboard && !isTitleFocused && caretVisible && layout != null) {
+                                                if (settings.showVirtualKeyboard && caretVisible && layout != null) {
                                                     val offset = RichTextHelper.visibleOffset(
                                                         uiState.textFieldValue.text,
                                                         uiState.textFieldValue.selection.end,
@@ -1062,6 +1028,7 @@ fun EditorScreen(
                     EditorTool("Bold selection", Icons.Default.FormatBold, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "**")) { format("**") },
                     EditorTool("Italic selection", Icons.Default.FormatItalic, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "*")) { format("*") },
                     EditorTool("Underline selection", Icons.Default.FormatUnderlined, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "__")) { format("__") },
+                    EditorTool("Normal (hapus format)", Icons.Default.FormatClear) { onTextChanged(RichTextHelper.clearFormatting(uiState.textFieldValue)) },
                     EditorTool("Bulleted selection", label = "•") { onTextChanged(RichTextHelper.toggleLinePrefix(uiState.textFieldValue, "• ")) },
                     EditorTool("Numbered selection", label = "1.") { onTextChanged(RichTextHelper.toggleLinePrefix(uiState.textFieldValue, "1. ")) },
                     EditorTool("Copy selection", Icons.Default.ContentCopy) {
@@ -1134,6 +1101,8 @@ fun EditorScreen(
             },
             onHideNativeKeyboard = { keyboardController?.hide() },
             onToggleVirtualKeyboard = onToggleVirtualKeyboard,
+            onClearFormat = { onTextChanged(RichTextHelper.clearFormatting(uiState.textFieldValue)) },
+            onClose = { formatBarOpen = false },
         )
         }
 
@@ -1190,46 +1159,8 @@ fun EditorScreen(
         ) {
             VirtualTypewriterKeyboard(
                 settings = settings,
-                onInsertText = { ch ->
-                    if (isTitleFocused) {
-                        if (ch.contains('\n') || ch.contains('\r')) {
-                            isTitleFocused = false
-                            focusRequester.requestFocus()
-                        } else {
-                            val sel = inlineTitleValue.selection
-                            val current = inlineTitleValue.text
-                            val start = sel.min.coerceIn(0, current.length)
-                            val end = sel.max.coerceIn(0, current.length)
-                            val nextText = current.substring(0, start) + ch + current.substring(end)
-                            val nextCursor = start + ch.length
-                            inlineTitleValue = TextFieldValue(nextText, TextRange(nextCursor))
-                            onInlineTitleChange(nextText)
-                        }
-                    } else {
-                        onInsertText(ch, 0)
-                    }
-                },
-                onBackspace = {
-                    if (isTitleFocused) {
-                        val sel = inlineTitleValue.selection
-                        val current = inlineTitleValue.text
-                        if (!sel.collapsed) {
-                            val start = sel.min.coerceIn(0, current.length)
-                            val end = sel.max.coerceIn(0, current.length)
-                            val nextText = current.removeRange(start, end)
-                            inlineTitleValue = TextFieldValue(nextText, TextRange(start))
-                            onInlineTitleChange(nextText)
-                        } else if (sel.start > 0) {
-                            val start = (sel.start - 1).coerceIn(0, current.length)
-                            val end = sel.start.coerceIn(0, current.length)
-                            val nextText = current.removeRange(start, end)
-                            inlineTitleValue = TextFieldValue(nextText, TextRange(start))
-                            onInlineTitleChange(nextText)
-                        }
-                    } else {
-                        onBackspace()
-                    }
-                },
+                onInsertText = { ch -> onInsertText(ch, 0) },
+                onBackspace = onBackspace,
             )
         }
     }
@@ -1255,6 +1186,24 @@ fun EditorScreen(
                 showRenameDialog = false
                 onRenameDocument(newTitle)
             },
+        )
+    }
+
+    if (showTitleSheet) {
+        TitleStyleSheet(
+            title = activeDocTitle,
+            style = titleStyle,
+            alignment = settings.titleAlignment,
+            accentColor = settings.accentColor,
+            onTitleChange = onInlineTitleChange,
+            onStyleChange = onTitleStyleChange,
+            onAlignmentChange = onTitleAlignmentChange,
+            onDelete = {
+                onInlineTitleChange("")
+                onTitleStyleChange(TitleStyle())
+                showTitleSheet = false
+            },
+            onDismiss = { showTitleSheet = false },
         )
     }
 
@@ -1341,6 +1290,8 @@ private fun FloatingWritingToolbar(
     onToggleNativeKeyboard: () -> Unit,
     onHideNativeKeyboard: () -> Unit,
     onToggleVirtualKeyboard: () -> Unit,
+    onClearFormat: () -> Unit,
+    onClose: () -> Unit,
 ) {
     val barBg = if (settings.isDarkAppearance) Color(0xFF181613) else Color(0xFFECE6DA)
     val iconColor = if (settings.isDarkAppearance) Color(0xFFEBE4D4) else Color(0xFF231F1A)
@@ -1442,6 +1393,17 @@ private fun FloatingWritingToolbar(
                                 modifier = Modifier.size(19.dp),
                             )
                         }
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.testTag("close_writing_tools_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Tutup alat tulis",
+                                tint = settings.accentColor,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
                     }
                 }
 
@@ -1460,6 +1422,7 @@ private fun FloatingWritingToolbar(
                             EditorTool("Bold", Icons.Default.FormatBold, active = isBoldActive, tag = "format_bold_button", onClick = onToggleBold),
                             EditorTool("Italic", Icons.Default.FormatItalic, active = isItalicActive, tag = "format_italic_button", onClick = onToggleItalic),
                             EditorTool("Underline", Icons.Default.FormatUnderlined, active = isUnderlineActive, tag = "format_underline_button", onClick = onToggleUnderline),
+                            EditorTool("Normal (hapus format)", Icons.Default.FormatClear, tag = "format_clear_button", onClick = onClearFormat),
                             EditorTool("Decrease font size", Icons.Default.TextDecrease, onClick = onDecreaseFont),
                             EditorTool("Increase font size", Icons.Default.TextIncrease, onClick = onIncreaseFont),
                         ),

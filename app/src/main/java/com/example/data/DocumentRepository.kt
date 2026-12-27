@@ -67,6 +67,10 @@ class DocumentRepository(
         dao.setFavorite(id, favorite)
     }
 
+    suspend fun setTitleStyle(id: Long, style: String) {
+        dao.setTitleStyle(id, style)
+    }
+
     suspend fun deleteDocument(id: Long) {
         dao.deleteById(id)
     }

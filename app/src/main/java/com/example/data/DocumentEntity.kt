@@ -13,6 +13,7 @@ data class DocumentEntity(
     val wordCount: Int = 0,
     val charCount: Int = 0,
     val isFavorite: Boolean = false,
+    val titleStyle: String = "",
 )
 
 @Entity(tableName = "quotes")
