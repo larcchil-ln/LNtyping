@@ -1,0 +1,342 @@
+package com.example
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.export.DocumentExporter
+import com.example.ui.AppScreen
+import com.example.ui.TypewriterViewModel
+import com.example.ui.components.SettingsSheet
+import com.example.ui.screens.DocumentsScreen
+import com.example.ui.screens.EditorScreen
+import com.example.ui.screens.ShareStudioScreen
+import com.example.ui.screens.WelcomeScreen
+import com.example.ui.screens.WidgetStudioScreen
+import com.example.ui.theme.DeskCharcoal
+import com.example.ui.theme.LNtypingTheme
+import com.example.widget.LNtypingWidgetActions
+
+class MainActivity : ComponentActivity() {
+    private val pendingWidgetIntent = mutableStateOf<Intent?>(null)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (intent?.hasExtra(LNtypingWidgetActions.EXTRA_ACTION_TYPE) == true) {
+            pendingWidgetIntent.value = intent
+        }
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        setContent {
+            val viewModel: TypewriterViewModel = viewModel()
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val documents by viewModel.documents.collectAsStateWithLifecycle()
+            val quotes by viewModel.quotes.collectAsStateWithLifecycle()
+            val widgetPrefs by viewModel.widgetPreferences.collectAsStateWithLifecycle()
+            val context = LocalContext.current
+            val clipboardManager = LocalClipboardManager.current
+            val snackbarHostState = remember { SnackbarHostState() }
+
+            // Handle widget deep link launches cleanly once app state is ready
+            val incomingIntent by pendingWidgetIntent
+            LaunchedEffect(uiState.isReady, incomingIntent) {
+                val target = incomingIntent ?: return@LaunchedEffect
+                if (!uiState.isReady) return@LaunchedEffect
+                val action = target.getStringExtra(LNtypingWidgetActions.EXTRA_ACTION_TYPE)
+                val docId = target.getLongExtra(LNtypingWidgetActions.EXTRA_DOCUMENT_ID, -1L)
+                pendingWidgetIntent.value = null
+                viewModel.handleWidgetDeepLink(action, docId)
+            }
+
+            // Sync edge-to-edge system bar icon colors dynamically with user theme
+            LaunchedEffect(settings.isDarkAppearance) {
+                if (settings.isDarkAppearance) {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                        navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                    )
+                } else {
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        ),
+                        navigationBarStyle = SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        ),
+                    )
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                viewModel.snackbarEvents.collect { msg ->
+                    snackbarHostState.showSnackbar(msg)
+                }
+            }
+
+            // SAF Export / Import launchers (zero storage permissions!)
+            val exportTxtLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("text/plain"),
+            ) { uri ->
+                if (uri != null) {
+                    val result = DocumentExporter.writeTxt(context, uri, uiState.textFieldValue.text)
+                    viewModel.notifyMessage(
+                        if (result.isSuccess) "Exported TXT" else "Export failed: ${result.exceptionOrNull()?.message}",
+                    )
+                }
+            }
+
+            val exportMdLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("text/markdown"),
+            ) { uri ->
+                if (uri != null) {
+                    val title = uiState.activeDocument?.title ?: "Untitled Draft"
+                    val result = DocumentExporter.writeMarkdown(context, uri, title, uiState.textFieldValue.text)
+                    viewModel.notifyMessage(
+                        if (result.isSuccess) "Exported Markdown" else "Export failed: ${result.exceptionOrNull()?.message}",
+                    )
+                }
+            }
+
+            val exportPdfLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("application/pdf"),
+            ) { uri ->
+                if (uri != null) {
+                    val title = uiState.activeDocument?.title ?: "Untitled Draft"
+                    val result = DocumentExporter.writePdf(context, uri, title, uiState.textFieldValue.text, settings)
+                    viewModel.notifyMessage(
+                        if (result.isSuccess) "Exported PDF" else "PDF export failed: ${result.exceptionOrNull()?.message}",
+                    )
+                }
+            }
+
+            val importTxtLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    DocumentExporter.readTextFile(context, uri)
+                        .onSuccess { (title, content) -> viewModel.importDocument(title, content) }
+                        .onFailure { err -> viewModel.notifyMessage("Import failed: ${err.message}") }
+                }
+            }
+
+            val currentDocTitle = uiState.activeDocument?.title ?: "LNtyping_Draft"
+
+            fun copyFullDocument() {
+                val content = uiState.textFieldValue.text
+                if (content.isEmpty()) viewModel.notifyMessage("Document is empty")
+                else {
+                    clipboardManager.setText(AnnotatedString(content))
+                    viewModel.notifyMessage("Copied entire document")
+                }
+            }
+
+            fun triggerPrint() {
+                DocumentExporter.printDocument(context, currentDocTitle, uiState.textFieldValue.text, settings)
+            }
+
+            LNtypingTheme(
+                darkTheme = settings.isDarkAppearance,
+                accentColor = settings.accentColor,
+                backgroundColor = settings.backgroundColor,
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!uiState.isReady) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(DeskCharcoal),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(color = settings.accentColor)
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = uiState.screen,
+                            transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
+                            label = "screen_transition",
+                        ) { screen ->
+                            when (screen) {
+                                AppScreen.WELCOME -> {
+                                    WelcomeScreen(
+                                        settings = settings,
+                                        hasExistingDocuments = uiState.hasExistingDocuments,
+                                        lastDocumentTitle = uiState.activeDocument?.title,
+                                        onCreateNew = { viewModel.startNewDocument() },
+                                        onContinueWriting = { viewModel.continueWriting() },
+                                        onSelectPreset = { viewModel.applyPreset(it) },
+                                    )
+                                }
+                                AppScreen.EDITOR -> {
+                                    EditorScreen(
+                                        uiState = uiState,
+                                        settings = settings,
+                                        onTextChanged = { viewModel.onTextChanged(it) },
+                                        onInsertText = { text, back -> viewModel.insertText(text, back) },
+                                        onBackspace = { viewModel.deleteBackward() },
+                                        onUndo = { viewModel.undo() },
+                                        onRedo = { viewModel.redo() },
+                                        onSelectAll = { viewModel.selectAll() },
+                                        onSaveNow = { viewModel.saveNow() },
+                                        onRenameDocument = { newTitle ->
+                                            uiState.activeDocument?.let { viewModel.renameDocument(it.id, newTitle) }
+                                        },
+                                        onInlineTitleChange = { newTitle ->
+                                            uiState.activeDocument?.let { viewModel.updateInlineTitle(it.id, newTitle) }
+                                        },
+                                        onToggleFavorite = {
+                                            uiState.activeDocument?.let { viewModel.toggleFavorite(it.id, it.isFavorite) }
+                                        },
+                                        onSaveSelectedQuote = { snippet ->
+                                            viewModel.saveFavoriteQuote(snippet)
+                                        },
+                                        onOpenDocuments = { viewModel.navigateTo(AppScreen.DOCUMENTS) },
+                                        onOpenShareStudio = { selectedText ->
+                                            viewModel.openShareStudio(selectedText = selectedText)
+                                        },
+                                        onOpenWidgetStudio = { viewModel.navigateTo(AppScreen.WIDGET_STUDIO) },
+                                        onCreateNewDocument = { viewModel.startNewDocument() },
+                                        onOpenSettings = { viewModel.setSettingsSheetVisible(true) },
+                                        onToggleTheme = { viewModel.toggleDarkLightAppearance() },
+                                        onToggleSpotlight = {
+                                            viewModel.updateSettings { it.copy(spotlightEnabled = !it.spotlightEnabled) }
+                                        },
+                                        onToggleVirtualKeyboard = {
+                                            viewModel.updateSettings { it.copy(showVirtualKeyboard = !it.showVirtualKeyboard) }
+                                        },
+                                        onAdjustFontSize = { delta ->
+                                            viewModel.updateSettings {
+                                                it.copy(fontSizeSp = (it.fontSizeSp + delta).coerceIn(13f, 26f))
+                                            }
+                                        },
+                                        onTextAlignmentChange = { align ->
+                                            viewModel.updateSettings { it.copy(textAlignment = align) }
+                                        },
+                                        onTitleAlignmentChange = { align ->
+                                            viewModel.updateSettings { it.copy(titleAlignment = align) }
+                                        },
+                                        onExportTxt = { exportTxtLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "txt")) },
+                                        onExportMarkdown = { exportMdLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "md")) },
+                                        onExportPdf = { exportPdfLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "pdf")) },
+                                        onImportTxt = { importTxtLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*")) },
+                                        onCopyEntireDocument = { copyFullDocument() },
+                                        onPrintDocument = { triggerPrint() },
+                                        onNotify = { viewModel.notifyMessage(it) },
+                                    )
+                                }
+                                AppScreen.DOCUMENTS -> {
+                                    DocumentsScreen(
+                                        documents = documents,
+                                        activeDocumentId = uiState.activeDocument?.id,
+                                        searchQuery = uiState.searchQuery,
+                                        settings = settings,
+                                        onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                                        onBack = { viewModel.navigateTo(AppScreen.EDITOR) },
+                                        onCreateNew = { viewModel.startNewDocument() },
+                                        onImportTxt = { importTxtLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*")) },
+                                        onOpenWidgets = { viewModel.navigateTo(AppScreen.WIDGET_STUDIO) },
+                                        onOpenDocument = { viewModel.openDocument(it) },
+                                        onShareDocument = { doc -> viewModel.openShareStudio(targetDoc = doc) },
+                                        onToggleFavorite = { doc -> viewModel.toggleFavorite(doc.id, doc.isFavorite) },
+                                        onRenameDocument = { id, title -> viewModel.renameDocument(id, title) },
+                                        onDeleteDocument = { id -> viewModel.deleteDocument(id) },
+                                    )
+                                }
+                                AppScreen.SHARE_STUDIO -> {
+                                    ShareStudioScreen(
+                                        document = uiState.shareTargetDocument ?: uiState.activeDocument,
+                                        initialSelectedText = uiState.shareSelectedText,
+                                        settings = settings,
+                                        onBack = { viewModel.navigateTo(AppScreen.EDITOR) },
+                                        onSaveQuote = { text, author, srcId, srcTitle ->
+                                            viewModel.saveFavoriteQuote(text, author, srcId, srcTitle)
+                                        },
+                                        onNotify = { viewModel.notifyMessage(it) },
+                                    )
+                                }
+                                AppScreen.WIDGET_STUDIO -> {
+                                    WidgetStudioScreen(
+                                        settings = settings,
+                                        widgetPrefs = widgetPrefs,
+                                        documents = documents,
+                                        quotes = quotes,
+                                        onBack = { viewModel.navigateTo(AppScreen.EDITOR) },
+                                        onSaveWidgetPrefs = { viewModel.saveWidgetPreferences(it) },
+                                        onRefreshWidgets = { viewModel.refreshWidgets() },
+                                        onNotify = { viewModel.notifyMessage(it) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (uiState.showSettingsSheet) {
+                        SettingsSheet(
+                            settings = settings,
+                            onDismiss = { viewModel.setSettingsSheetVisible(false) },
+                            onApplyPreset = { viewModel.applyPreset(it) },
+                            onUpdateSettings = { viewModel.updateSettings(it) },
+                            onTestSound = { viewModel.soundEngine.playReturnBell() },
+                            onOpenShareStudio = { viewModel.openShareStudio() },
+                            onOpenWidgetStudio = { viewModel.navigateTo(AppScreen.WIDGET_STUDIO) },
+                            onExportTxt = { exportTxtLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "txt")) },
+                            onExportMarkdown = { exportMdLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "md")) },
+                            onExportPdf = { exportPdfLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "pdf")) },
+                            onImportTxt = { importTxtLauncher.launch(arrayOf("text/plain", "text/markdown", "text/*")) },
+                            onCopyDocument = { copyFullDocument() },
+                            onPrintDocument = { triggerPrint() },
+                        )
+                    }
+
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 86.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra(LNtypingWidgetActions.EXTRA_ACTION_TYPE)) {
+            pendingWidgetIntent.value = intent
+        }
+    }
+}
