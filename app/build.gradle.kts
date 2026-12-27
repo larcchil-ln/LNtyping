@@ -12,8 +12,8 @@ android {
     applicationId = "com.aistudio.lntyping.kvwzrp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
-    versionName = "3.1"
+    versionCode = 4
+    versionName = "3.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

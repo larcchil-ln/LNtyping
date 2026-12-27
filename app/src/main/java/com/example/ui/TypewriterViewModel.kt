@@ -16,6 +16,7 @@ import com.example.data.WidgetPreferencesRepository
 import com.example.model.TypewriterPreset
 import com.example.model.TypewriterSettings
 import com.example.util.NetworkStatusMonitor
+import com.example.util.RichTextHelper
 import com.example.util.TextStats
 import com.example.util.UndoRedoHistory
 import com.example.widget.WidgetSyncHelper
@@ -119,7 +120,8 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
                 if (active.id != loadedSettings.lastDocumentId) {
                     updateSettings { it.copy(lastDocumentId = active.id) }
                 }
-                setActiveDocument(active, navigateToEditor = true)
+                setActiveDocument(active, navigateToEditor = false)
+                _uiState.value = _uiState.value.copy(screen = AppScreen.DOCUMENTS)
             } else {
                 _uiState.value = _uiState.value.copy(
                     isReady = true,
@@ -259,8 +261,9 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.value = _uiState.value.copy(searchQuery = query)
     }
 
-    fun onTextChanged(newValue: TextFieldValue, playSound: Boolean = true) {
+    fun onTextChanged(incoming: TextFieldValue, playSound: Boolean = true) {
         val oldValue = _uiState.value.textFieldValue
+        val newValue = RichTextHelper.adjustEdit(oldValue, incoming)
         val textChanged = oldValue.text != newValue.text
         var wasReturn = false
 
@@ -535,10 +538,10 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
 
     fun toggleDarkLightAppearance() {
         val current = _settings.value
-        val targetPreset = if (current.isDarkAppearance) {
+        val targetPreset = if (current.isPaperDark) {
             TypewriterPreset.SOFT_CREAM
         } else {
-            TypewriterPreset.WARM_EVENING
+            TypewriterPreset.MIDNIGHT_TYPEWRITER
         }
         applyPreset(targetPreset)
     }

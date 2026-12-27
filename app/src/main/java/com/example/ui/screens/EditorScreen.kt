@@ -1,6 +1,20 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.unit.Density
+import com.example.ui.components.AttachmentVisual
+import com.example.ui.components.ContextBar
+import com.example.ui.components.EditorTool
+import com.example.ui.components.FloatingImages
+import com.example.ui.components.ToolGroups
+import com.example.ui.components.ToolButton
+import androidx.compose.animation.animateContentSize
+import com.example.ui.components.imageSlots
+import com.example.ui.components.rememberImageRatios
+import com.example.util.RichAttachment
+import kotlinx.coroutines.delay
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -126,6 +140,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -156,7 +175,6 @@ import com.example.ui.components.EmbeddedLinksRow
 import com.example.ui.components.IconSymbolPickerSheet
 import com.example.ui.components.InsertLinkDialog
 import com.example.ui.components.MechanicalCarriageRail
-import com.example.ui.components.MediaAttachmentsStrip
 import com.example.ui.components.VirtualTypewriterKeyboard
 import com.example.ui.theme.PlayfairDisplayFontFamily
 import com.example.ui.theme.SaveGreen
@@ -213,6 +231,47 @@ fun EditorScreen(
     var showInsertLinkDialog by remember { mutableStateOf(false) }
     var showIconPickerSheet by remember { mutableStateOf(false) }
     var isTitleFocused by remember { mutableStateOf(false) }
+
+    var selectedImage by remember(uiState.activeDocument?.id) { mutableStateOf(-1) }
+    var viewingImage by remember { mutableStateOf<RichAttachment?>(null) }
+    var textHeightPx by remember { mutableFloatStateOf(0f) }
+    var caretVisible by remember { mutableStateOf(true) }
+
+    // Screen positions used to keep the carriage under the text.
+    var viewportTopPx by remember { mutableFloatStateOf(0f) }
+    var bodyTopPx by remember { mutableFloatStateOf(0f) }
+    var bodyLeftPx by remember { mutableFloatStateOf(0f) }
+    var quickBarOpen by remember { mutableStateOf(true) }
+    var formatBarOpen by remember { mutableStateOf(false) }
+    // The quick bar folds away once typing starts.
+    LaunchedEffect(uiState.keystrokePulse) {
+        if (uiState.keystrokePulse > 0L) quickBarOpen = false
+    }
+    // Lamp flare on every keystroke.
+    val lampPulse = remember { Animatable(0f) }
+    LaunchedEffect(uiState.keystrokePulse) {
+        if (uiState.keystrokePulse > 0L && settings.typewriterAnimationEnabled) {
+            lampPulse.snapTo(1f)
+            lampPulse.animateTo(0f, tween(420))
+        }
+    }
+
+    // Back returns to the document library instead of leaving the app.
+    BackHandler {
+        if (selectedImage >= 0) selectedImage = -1 else onOpenDocuments()
+    }
+    // Focus the page on open so the blinking cursor is visible right away.
+    LaunchedEffect(uiState.activeDocument?.id) {
+        delay(300)
+        runCatching { focusRequester.requestFocus() }
+    }
+    LaunchedEffect(settings.showVirtualKeyboard, uiState.textFieldValue.selection) {
+        caretVisible = true
+        while (settings.showVirtualKeyboard) {
+            delay(530)
+            caretVisible = !caretVisible
+        }
+    }
 
     // Zero-permission Photo Picker for images and animated GIFs
     val pickMediaLauncher = rememberLauncherForActivityResult(
@@ -304,7 +363,10 @@ fun EditorScreen(
             return@LaunchedEffect
         }
         val maxOffset = layout.layoutInput.text.length
-        val caretOffset = uiState.textFieldValue.selection.end.coerceIn(0, maxOffset)
+        val caretOffset = RichTextHelper.visibleOffset(
+            uiState.textFieldValue.text,
+            uiState.textFieldValue.selection.end,
+        ).coerceIn(0, maxOffset)
         val cursorRect = runCatching { layout.getCursorRect(caretOffset) }.getOrNull()
         if (cursorRect == null) {
             targetCursorX = alignedFallbackX
@@ -314,9 +376,9 @@ fun EditorScreen(
         targetCursorY = cursorRect.center.y
 
         if (settings.autoCenterLineEnabled && viewportHeightPx > 100f) {
-            val paperTopPaddingPx = with(density) { 42.dp.toPx() }
+            val lineY = bodyTopPx - viewportTopPx + cursorRect.center.y
             val desiredLinePos = viewportHeightPx * 0.42f
-            val targetScroll = (paperTopPaddingPx + cursorRect.center.y - desiredLinePos)
+            val targetScroll = (scrollState.value + lineY - desiredLinePos)
                 .toInt()
                 .coerceIn(0, scrollState.maxValue)
             if (kotlin.math.abs(scrollState.value - targetScroll) > 14) {
@@ -336,7 +398,7 @@ fun EditorScreen(
     val deskBg by animateColorAsState(settings.backgroundColor, tween(320), label = "desk_bg")
     val inkColor by animateColorAsState(settings.inkColor, tween(320), label = "ink_color")
     val spotlightTint by animateColorAsState(settings.spotlightTintColor, tween(260), label = "spotlight_tint")
-    val onDeskColor = if (settings.isDarkAppearance) Color(0xFFEDE6D6) else Color(0xFF231F1A)
+    val onDeskColor = if (settings.isPaperDark) Color(0xFFEDE6D6) else Color(0xFF231F1A)
     val onDeskMuted = onDeskColor.copy(alpha = 0.62f)
     val fontFamily = remember(settings.fontFamily) { settings.fontFamily.toFontFamily() }
 
@@ -360,7 +422,7 @@ fun EditorScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(deskBg)
+            .background(paperBg)
             .windowInsetsPadding(WindowInsets.statusBars)
             .imePadding()
             .navigationBarsPadding()
@@ -555,10 +617,10 @@ fun EditorScreen(
                             onClick = { menuExpanded = false; onOpenDocuments() },
                         )
                         DropdownMenuItem(
-                            text = { Text(if (settings.isDarkAppearance) "Light Appearance" else "Dark Appearance") },
+                            text = { Text(if (settings.isPaperDark) "Light Appearance" else "Dark Appearance") },
                             leadingIcon = {
                                 Icon(
-                                    if (settings.isDarkAppearance) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                    if (settings.isPaperDark) Icons.Default.LightMode else Icons.Default.DarkMode,
                                     contentDescription = null,
                                 )
                             },
@@ -611,32 +673,16 @@ fun EditorScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .onSizeChanged { viewportHeightPx = it.height.toFloat() },
+                .onSizeChanged { viewportHeightPx = it.height.toFloat() }
+                .onGloballyPositioned { viewportTopPx = it.positionInRoot().y },
             contentAlignment = Alignment.TopCenter,
         ) {
             val isWide = maxWidth >= 700.dp
-            val horizontalDeskPadding = if (isWide) 32.dp else 12.dp
+            val horizontalDeskPadding = 0.dp
             val paperInnerHorizontalPadding = if (isWide) 52.dp else 24.dp
-            val topSheetPadding = if (isWide) 10.dp else 4.dp
-            val paperMinHeight = (maxHeight - 48.dp).coerceAtLeast(360.dp)
-
-            // Ambient golden studio desk glow behind floating paper
-            if (settings.isDarkAppearance && settings.spotlightEnabled) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    spotlightTint.copy(alpha = 0.08f * settings.spotlightIntensity),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(x = constraints.maxWidth / 2f, y = constraints.maxHeight * 0.28f),
-                                radius = (constraints.maxWidth * 0.78f).coerceAtLeast(320f),
-                            ),
-                        ),
-                )
-            }
+            val topSheetPadding = 0.dp
+            val topSpace = (maxHeight * 0.16f).coerceAtLeast(32.dp)
+            val paperMinHeight = maxHeight
 
             Column(
                 modifier = Modifier
@@ -645,34 +691,7 @@ fun EditorScreen(
                     .padding(horizontal = horizontalDeskPadding, vertical = topSheetPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Physical Horizontal Mechanical Typewriter Carriage Rail
-                AnimatedVisibility(
-                    visible = settings.carriageEnabled,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
-                ) {
-                    MechanicalCarriageRail(
-                        caretProgressX = carriageProgressX,
-                        keystrokePulse = uiState.keystrokePulse,
-                        isReturnPulse = uiState.lastKeyWasReturn,
-                        isSaving = uiState.saveStatus == SaveStatus.SAVING,
-                        isDarkDesk = settings.isDarkAppearance,
-                        accentColor = settings.accentColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = (settings.paperWidthDp + 24f).dp)
-                            .padding(bottom = 2.dp),
-                    )
-                }
-
                 // Organic Floating Paper Sheet (rounded upper corners, archival grain, warm shadows)
-                val paperShape = RoundedCornerShape(
-                    topStart = 18.dp,
-                    topEnd = 18.dp,
-                    bottomStart = 6.dp,
-                    bottomEnd = 6.dp,
-                )
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -681,13 +700,6 @@ fun EditorScreen(
                         .graphicsLayer {
                             translationY = impactOffsetY.value
                         }
-                        .shadow(
-                            elevation = if (settings.isDarkAppearance) 26.dp else 12.dp,
-                            shape = paperShape,
-                            ambientColor = Color.Black.copy(alpha = 0.72f),
-                            spotColor = Color.Black.copy(alpha = 0.80f),
-                        )
-                        .clip(paperShape)
                         .background(paperBg)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -711,80 +723,35 @@ fun EditorScreen(
                             .alpha(if (settings.isPaperDark) 0.045f else 0.25f),
                     )
 
-                    // Organic top rim highlight mimicking thick rag paper edge catching studio lamp
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.5.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        Color.White.copy(alpha = if (settings.isPaperDark) 0.08f else 0.55f),
-                                        Color.Transparent,
-                                    ),
-                                ),
-                            )
-                            .align(Alignment.TopCenter),
-                    )
-
                     // Editor content + dynamic golden cursor-tracking spotlight
-                    val spotlightRadiusPx = with(density) { settings.spotlightSizeDp.dp.toPx() }
-                    val padH = with(density) { paperInnerHorizontalPadding.toPx() }
-                    val padTop = with(density) { 42.dp.toPx() }
-
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .drawWithContent {
-                                drawContent()
-                                if (settings.spotlightEnabled && settings.spotlightIntensity > 0.01f) {
-                                    val center = Offset(
-                                        x = (padH + animatedCursorX).coerceIn(size.width * 0.16f, size.width * 0.84f),
-                                        y = padTop + animatedCursorY,
-                                    )
-                                    val dimAlpha = (settings.spotlightIntensity * 0.58f).coerceIn(0f, 0.48f)
-                                    drawRect(
-                                        brush = Brush.radialGradient(
-                                            colorStops = arrayOf(
-                                                0.0f to Color.Transparent,
-                                                0.40f to Color.Transparent,
-                                                0.82f to Color.Black.copy(alpha = dimAlpha * 0.55f),
-                                                1.0f to Color.Black.copy(alpha = dimAlpha),
-                                            ),
-                                            center = center,
-                                            radius = spotlightRadiusPx * 1.48f,
-                                        ),
-                                    )
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(
-                                                spotlightTint.copy(
-                                                    alpha = settings.spotlightIntensity *
-                                                        if (settings.isPaperDark) 0.16f else 0.24f,
-                                                ),
-                                                Color.Transparent,
-                                            ),
-                                            center = center,
-                                            radius = spotlightRadiusPx,
-                                        ),
-                                        center = center,
-                                        radius = spotlightRadiusPx,
-                                        blendMode = BlendMode.Screen,
-                                    )
-                                }
-                            }
                             .padding(
                                 start = paperInnerHorizontalPadding,
                                 end = paperInnerHorizontalPadding,
-                                top = 42.dp,
+                                top = topSpace,
                                 bottom = if (settings.autoCenterLineEnabled) 280.dp else 96.dp,
                             ),
                     ) {
-                        Column(
+                        val images = remember(uiState.textFieldValue.text) {
+                            RichTextHelper.extractAttachments(uiState.textFieldValue.text)
+                        }
+                        val ratios = rememberImageRatios(images)
+                        val pageWidthDp = writingAreaWidthPx / density.density
+                        val textHeightDp = textHeightPx / density.density
+                        val slots = imageSlots(images, ratios, pageWidthDp, textHeightDp)
+                        val imagesBottom = slots.maxOfOrNull { it.first + it.second } ?: 0f
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .onSizeChanged { writingAreaWidthPx = it.width.toFloat().coerceAtLeast(100f) },
+                        ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onSizeChanged { textHeightPx = it.height.toFloat() },
                         ) {
                             // Subtle editorial manuscript header with inline editable title (Left / Center / Right)
                             val titleBoxAlignment = when (settings.titleAlignment) {
@@ -905,11 +872,10 @@ fun EditorScreen(
                                 textDirection = TextDirection.Ltr,
                             )
 
-                            val richVisualTransformation = remember(settings.accentColor, inkColor) {
-                                RichTextHelper.visualTransformation(settings.accentColor, inkColor)
-                            }
-                            val attachments = remember(uiState.textFieldValue.text) {
-                                RichTextHelper.extractAttachments(uiState.textFieldValue.text)
+                            val selection = uiState.textFieldValue.selection
+                            val cursor = if (selection.collapsed) selection.start else -1
+                            val richVisualTransformation = remember(settings.accentColor, cursor) {
+                                RichTextHelper.visualTransformation(settings.accentColor, cursor)
                             }
                             val embeddedLinks = remember(uiState.textFieldValue.text) {
                                 RichTextHelper.extractLinks(uiState.textFieldValue.text)
@@ -930,6 +896,10 @@ fun EditorScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(focusRequester)
+                                    .onGloballyPositioned {
+                                        bodyTopPx = it.positionInRoot().y
+                                        bodyLeftPx = it.positionInRoot().x
+                                    }
                                     .onFocusChanged { state ->
                                         if (state.isFocused) isTitleFocused = false
                                     }
@@ -938,7 +908,7 @@ fun EditorScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(bottom = if (attachments.isEmpty() && embeddedLinks.isEmpty()) 120.dp else 18.dp),
+                                            .padding(bottom = if (images.isEmpty() && embeddedLinks.isEmpty()) 120.dp else 18.dp),
                                         contentAlignment = bodyBoxAlignment,
                                         propagateMinConstraints = true,
                                     ) {
@@ -950,7 +920,29 @@ fun EditorScreen(
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
                                         }
-                                        innerTextField()
+                                        Box(
+                                            modifier = Modifier.drawWithContent {
+                                                drawContent()
+                                                // readOnly hides the system cursor, so draw one for the typewriter keyboard.
+                                                val layout = textLayoutResult
+                                                if (settings.showVirtualKeyboard && !isTitleFocused && caretVisible && layout != null) {
+                                                    val offset = RichTextHelper.visibleOffset(
+                                                        uiState.textFieldValue.text,
+                                                        uiState.textFieldValue.selection.end,
+                                                    ).coerceIn(0, layout.layoutInput.text.length)
+                                                    val rect = layout.getCursorRect(offset)
+                                                    drawLine(
+                                                        settings.accentColor,
+                                                        Offset(rect.left, rect.top),
+                                                        Offset(rect.left, rect.bottom),
+                                                        strokeWidth = 2.dp.toPx(),
+                                                    )
+                                                }
+                                            },
+                                            propagateMinConstraints = true,
+                                        ) {
+                                            innerTextField()
+                                        }
                                     }
                                 },
                             )
@@ -963,28 +955,132 @@ fun EditorScreen(
                                 )
                             }
 
-                            if (attachments.isNotEmpty()) {
-                                MediaAttachmentsStrip(
-                                    attachments = attachments,
-                                    accentColor = settings.accentColor,
-                                    inkColor = inkColor,
-                                    onRemove = { item ->
-                                        val cleaned = RichTextHelper.removeToken(uiState.textFieldValue.text, item.rawToken)
-                                        val newSel = uiState.textFieldValue.selection.end.coerceIn(0, cleaned.length)
-                                        onTextChanged(TextFieldValue(cleaned, TextRange(newSel)))
-                                        onNotify("Attachment removed")
-                                    },
-                                )
-                                Spacer(modifier = Modifier.height(64.dp))
-                            }
+                        }
+                            // Grow the paper so images dragged below the text stay on it.
+                            Spacer(modifier = Modifier.height((imagesBottom - textHeightDp + 16f).coerceAtLeast(0f).dp))
+                        }
+                        FloatingImages(
+                            items = images,
+                            slots = slots,
+                            pageWidthDp = pageWidthDp,
+                            selected = selectedImage,
+                            accent = settings.accentColor,
+                            onSelect = { selectedImage = it },
+                            onMove = { item, layout ->
+                                val next = RichTextHelper.updateAttachment(uiState.textFieldValue.text, item, layout)
+                                val at = uiState.textFieldValue.selection.end.coerceIn(0, next.length)
+                                onTextChanged(TextFieldValue(next, TextRange(at)))
+                            },
+                        )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(24.dp))
+            }
+
+            // Lamp light and carriage, riding just below the last line
+            val textHeight = textLayoutResult?.size?.height?.toFloat() ?: 0f
+            val railSpace = with(density) { 56.dp.toPx() }
+            val railY = (bodyTopPx - viewportTopPx + textHeight + with(density) { 8.dp.toPx() })
+                .coerceIn(0f, (viewportHeightPx - railSpace).coerceAtLeast(0f))
+            if (settings.spotlightEnabled) {
+                val radius = with(density) { settings.spotlightSizeDp.dp.toPx() }
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val x = (bodyLeftPx + animatedCursorX).coerceIn(0f, size.width)
+                    val source = Offset(x, railY)
+                    val strength = settings.spotlightIntensity * (1f + 0.35f * lampPulse.value)
+                    val alpha = (strength * if (settings.isPaperDark) 0.55f else 0.22f).coerceIn(0f, 0.6f)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0f to spotlightTint.copy(alpha = alpha),
+                                0.45f to spotlightTint.copy(alpha = alpha * 0.4f),
+                                1f to Color.Transparent,
+                            ),
+                            center = source,
+                            radius = radius * 1.4f,
+                        ),
+                        // Light only falls upward, from the carriage onto the words.
+                        size = size.copy(height = railY.coerceAtLeast(1f)),
+                        blendMode = BlendMode.Screen,
+                    )
+                }
+            }
+            if (settings.carriageEnabled) {
+                MechanicalCarriageRail(
+                    caretProgressX = carriageProgressX,
+                    keystrokePulse = uiState.keystrokePulse,
+                    isReturnPulse = uiState.lastKeyWasReturn,
+                    isSaving = uiState.saveStatus == SaveStatus.SAVING,
+                    isDarkDesk = settings.isPaperDark,
+                    accentColor = settings.accentColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset { IntOffset(0, railY.toInt()) },
+                )
             }
         }
 
-        // Compact Floating Writing Toolbar
+        // Contextual actions for the selected image or text
+        val barBackground = if (settings.isDarkAppearance) Color(0xFF221F1B) else Color(0xFFF6F1E7)
+        val barColor = if (settings.isDarkAppearance) Color(0xFFEBE4D4) else Color(0xFF231F1A)
+        val currentImages = RichTextHelper.extractAttachments(uiState.textFieldValue.text)
+        val image = currentImages.getOrNull(selectedImage)
+        fun replaceText(next: String) {
+            onTextChanged(TextFieldValue(next, TextRange(uiState.textFieldValue.selection.end.coerceIn(0, next.length))))
+        }
+        if (image != null) {
+            fun resize(step: Float) {
+                val width = (image.layout.width + step).coerceIn(0.25f, 1f)
+                val layout = image.layout.copy(width = width, x = image.layout.x.coerceAtMost(1f - width))
+                replaceText(RichTextHelper.updateAttachment(uiState.textFieldValue.text, image, layout))
+            }
+            val cropNames = listOf("Asli", "1:1", "4:3", "16:9")
+            ContextBar(
+                tools = listOf(
+                    EditorTool("Smaller", label = "−") { resize(-0.1f) },
+                    EditorTool("Bigger", label = "+") { resize(0.1f) },
+                    EditorTool("Crop", label = cropNames[image.layout.crop]) {
+                        val layout = image.layout.copy(crop = (image.layout.crop + 1) % 4)
+                        replaceText(RichTextHelper.updateAttachment(uiState.textFieldValue.text, image, layout))
+                    },
+                    EditorTool("View image", label = "Lihat") { viewingImage = image },
+                    EditorTool("Remove image", label = "Hapus") {
+                        selectedImage = -1
+                        replaceText(RichTextHelper.removeToken(uiState.textFieldValue.text, image.rawToken))
+                        onNotify("Attachment removed")
+                    },
+                    EditorTool("Done", label = "OK") { selectedImage = -1 },
+                ),
+                background = barBackground,
+                color = barColor,
+                accent = settings.accentColor,
+            )
+        } else if (selectedSnippet.isNotEmpty()) {
+            fun format(marker: String) = onTextChanged(RichTextHelper.toggleInlineWrap(uiState.textFieldValue, marker))
+            ContextBar(
+                tools = listOf(
+                    EditorTool("Bold selection", Icons.Default.FormatBold, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "**")) { format("**") },
+                    EditorTool("Italic selection", Icons.Default.FormatItalic, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "*")) { format("*") },
+                    EditorTool("Underline selection", Icons.Default.FormatUnderlined, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "__")) { format("__") },
+                    EditorTool("Bulleted selection", label = "•") { onTextChanged(RichTextHelper.toggleLinePrefix(uiState.textFieldValue, "• ")) },
+                    EditorTool("Numbered selection", label = "1.") { onTextChanged(RichTextHelper.toggleLinePrefix(uiState.textFieldValue, "1. ")) },
+                    EditorTool("Copy selection", Icons.Default.ContentCopy) {
+                        clipboardManager.setText(AnnotatedString(selectedSnippet))
+                        onNotify("Selection copied")
+                    },
+                ),
+                background = barBackground,
+                color = barColor,
+                accent = settings.accentColor,
+            )
+        }
+
+        // Full writing toolbar, opened from the quick bar
+        AnimatedVisibility(
+            visible = formatBarOpen,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
         FloatingWritingToolbar(
             uiState = uiState,
             settings = settings,
@@ -1030,6 +1126,7 @@ fun EditorScreen(
             estimatedPages = RichTextHelper.estimatePageCount(uiState.textFieldValue.text, settings.fontSizeSp),
             onOpenMultiPagePreview = { onOpenShareStudio("") },
             onInsertQuick = onInsertText,
+            onToggleList = { onTextChanged(RichTextHelper.toggleLinePrefix(uiState.textFieldValue, it)) },
             onToggleNativeKeyboard = {
                 if (settings.showVirtualKeyboard) onToggleVirtualKeyboard()
                 focusRequester.requestFocus()
@@ -1038,6 +1135,52 @@ fun EditorScreen(
             onHideNativeKeyboard = { keyboardController?.hide() },
             onToggleVirtualKeyboard = onToggleVirtualKeyboard,
         )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = barBackground,
+                shadowElevation = 8.dp,
+                border = BorderStroke(0.6.dp, settings.accentColor.copy(alpha = 0.45f)),
+                modifier = Modifier.animateContentSize(),
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+                    val size = Modifier.width(42.dp)
+                    if (quickBarOpen) {
+                        listOf(
+                            EditorTool("Writing tools", label = "Aa", active = formatBarOpen) { formatBarOpen = !formatBarOpen },
+                            EditorTool("Insert image or GIF", Icons.Default.Image) {
+                                pickMediaLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            EditorTool("Documents library", Icons.Default.FolderOpen) { onOpenDocuments() },
+                            EditorTool("Settings", Icons.Default.Tune) { onOpenSettings() },
+                            EditorTool(
+                                "Light or dark",
+                                if (settings.isPaperDark) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            ) { onToggleTheme() },
+                            EditorTool("Lamp", Icons.Filled.WbIncandescent, active = settings.spotlightEnabled) { onToggleSpotlight() },
+                            EditorTool("Typewriter keyboard", Icons.Default.Keyboard, active = settings.showVirtualKeyboard) {
+                                onToggleVirtualKeyboard()
+                            },
+                        ).forEach { ToolButton(it, barColor, settings.accentColor, size) }
+                    }
+                    ToolButton(
+                        EditorTool("Show or hide quick bar", label = if (quickBarOpen) "›" else "•••") {
+                            quickBarOpen = !quickBarOpen
+                        },
+                        barColor,
+                        settings.accentColor,
+                        size,
+                    )
+                }
+            }
+        }
 
         // Optional tactile virtual mechanical keyboard
         AnimatedVisibility(
@@ -1087,6 +1230,19 @@ fun EditorScreen(
                         onBackspace()
                     }
                 },
+            )
+        }
+    }
+
+    viewingImage?.let { item ->
+        Dialog(onDismissRequest = { viewingImage = null }) {
+            AttachmentVisual(
+                attachment = item,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 220.dp, max = 460.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { viewingImage = null },
             )
         }
     }
@@ -1181,6 +1337,7 @@ private fun FloatingWritingToolbar(
     estimatedPages: Int,
     onOpenMultiPagePreview: () -> Unit,
     onInsertQuick: (String, Int) -> Unit,
+    onToggleList: (String) -> Unit,
     onToggleNativeKeyboard: () -> Unit,
     onHideNativeKeyboard: () -> Unit,
     onToggleVirtualKeyboard: () -> Unit,
@@ -1288,213 +1445,60 @@ private fun FloatingWritingToolbar(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    IconButton(onClick = onUndo, enabled = uiState.canUndo, modifier = Modifier.testTag("undo_button")) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (uiState.canUndo) iconColor else mutedIcon, modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(onClick = onRedo, enabled = uiState.canRedo, modifier = Modifier.testTag("redo_button")) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (uiState.canRedo) iconColor else mutedIcon, modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(onClick = onSelectAll, modifier = Modifier.testTag("select_all_button")) {
-                        Icon(Icons.Default.SelectAll, "Select all", tint = iconColor.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onCopy, modifier = Modifier.testTag("copy_button")) {
-                        Icon(Icons.Default.ContentCopy, "Copy", tint = iconColor.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onPaste, modifier = Modifier.testTag("paste_button")) {
-                        Icon(Icons.Default.ContentPaste, "Paste", tint = iconColor.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(iconColor.copy(alpha = 0.16f)),
-                    )
-
-                    IconButton(onClick = onDecreaseFont) {
-                        Icon(Icons.Default.TextDecrease, "Decrease font size", tint = iconColor.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onIncreaseFont) {
-                        Icon(Icons.Default.TextIncrease, "Increase font size", tint = iconColor.copy(alpha = 0.8f), modifier = Modifier.size(18.dp))
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(iconColor.copy(alpha = 0.16f)),
-                    )
-
-                    listOf(
-                        Triple(Icons.Default.FormatBold, isBoldActive, "Bold" to onToggleBold),
-                        Triple(Icons.Default.FormatItalic, isItalicActive, "Italic" to onToggleItalic),
-                        Triple(Icons.Default.FormatUnderlined, isUnderlineActive, "Underline" to onToggleUnderline),
-                    ).forEach { (icon, active, descAndAction) ->
-                        val (desc, action) = descAndAction
-                        IconButton(
-                            onClick = action,
-                            modifier = Modifier.testTag("format_${desc.lowercase()}_button"),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (active) settings.accentColor.copy(alpha = 0.24f) else Color.Transparent)
-                                    .padding(6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = desc,
-                                    tint = if (active) settings.accentColor else iconColor.copy(alpha = 0.82f),
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(iconColor.copy(alpha = 0.16f)),
-                    )
-
-                    IconButton(
-                        onClick = onInsertImage,
-                        modifier = Modifier.testTag("insert_image_gif_button"),
-                    ) {
-                        Icon(Icons.Default.Image, "Insert image or GIF", tint = iconColor.copy(alpha = 0.84f), modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(
-                        onClick = onInsertLink,
-                        modifier = Modifier.testTag("insert_link_button"),
-                    ) {
-                        Icon(Icons.Default.Link, "Insert link", tint = iconColor.copy(alpha = 0.84f), modifier = Modifier.size(19.dp))
-                    }
-                    IconButton(
-                        onClick = onInsertIcon,
-                        modifier = Modifier.testTag("insert_icon_button"),
-                    ) {
-                        Icon(Icons.Default.Mood, "Insert icon or ornament", tint = iconColor.copy(alpha = 0.84f), modifier = Modifier.size(19.dp))
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(iconColor.copy(alpha = 0.16f)),
-                    )
-
-                    listOf(
-                        EditorTextAlignment.LEFT to Icons.Default.FormatAlignLeft,
-                        EditorTextAlignment.CENTER to Icons.Default.FormatAlignCenter,
-                        EditorTextAlignment.RIGHT to Icons.Default.FormatAlignRight,
-                    ).forEach { (align, icon) ->
-                        val selected = settings.textAlignment == align
-                        IconButton(
-                            onClick = { onTextAlignmentChange(align) },
-                            modifier = Modifier.testTag("body_align_${align.id}_button"),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) settings.accentColor.copy(alpha = 0.22f) else Color.Transparent)
-                                    .padding(6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = "Text align ${align.label}",
-                                    tint = if (selected) settings.accentColor else iconColor.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    val titleAlignIcon = when (settings.titleAlignment) {
-                        EditorTextAlignment.LEFT -> Icons.Default.FormatAlignLeft
-                        EditorTextAlignment.CENTER -> Icons.Default.FormatAlignCenter
-                        EditorTextAlignment.RIGHT -> Icons.Default.FormatAlignRight
-                    }
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(settings.accentColor.copy(alpha = 0.14f))
-                            .clickable { onTitleAlignmentChange(settings.titleAlignment.next()) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                            .testTag("title_align_cycle_button"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Text(
-                                text = "Title",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = settings.accentColor,
-                            )
-                            Icon(
-                                imageVector = titleAlignIcon,
-                                contentDescription = "Title align ${settings.titleAlignment.label}. Tap to cycle",
-                                tint = settings.accentColor,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .width(1.dp)
-                            .height(18.dp)
-                            .background(iconColor.copy(alpha = 0.16f)),
-                    )
-
-                    QuickFormatChip("—", iconColor) { onInsertQuick("—", 0) }
-                    QuickFormatChip("“”", iconColor) { onInsertQuick("“”", 1) }
-                    QuickFormatChip("Tab", iconColor) { onInsertQuick("    ", 0) }
-                    QuickFormatChip("# ", iconColor) { onInsertQuick("# ", 0) }
-                    QuickFormatChip("> ", iconColor) { onInsertQuick("> ", 0) }
-                    QuickFormatChip("• ", iconColor) { onInsertQuick("• ", 0) }
-                    QuickFormatChip("* *", iconColor) { onInsertQuick("**", 1) }
-                }
+                val aligns = listOf(
+                    EditorTextAlignment.LEFT to Icons.Default.FormatAlignLeft,
+                    EditorTextAlignment.CENTER to Icons.Default.FormatAlignCenter,
+                    EditorTextAlignment.RIGHT to Icons.Default.FormatAlignRight,
+                )
+                ToolGroups(
+                    fixed = listOf(
+                        EditorTool("Undo", Icons.AutoMirrored.Filled.Undo, enabled = uiState.canUndo, tag = "undo_button", onClick = onUndo),
+                        EditorTool("Redo", Icons.AutoMirrored.Filled.Redo, enabled = uiState.canRedo, tag = "redo_button", onClick = onRedo),
+                    ),
+                    groups = listOf(
+                        "Aa" to listOf(
+                            EditorTool("Bold", Icons.Default.FormatBold, active = isBoldActive, tag = "format_bold_button", onClick = onToggleBold),
+                            EditorTool("Italic", Icons.Default.FormatItalic, active = isItalicActive, tag = "format_italic_button", onClick = onToggleItalic),
+                            EditorTool("Underline", Icons.Default.FormatUnderlined, active = isUnderlineActive, tag = "format_underline_button", onClick = onToggleUnderline),
+                            EditorTool("Decrease font size", Icons.Default.TextDecrease, onClick = onDecreaseFont),
+                            EditorTool("Increase font size", Icons.Default.TextIncrease, onClick = onIncreaseFont),
+                        ),
+                        "List" to listOf(
+                            EditorTool("Bulleted list", label = "• —") { onToggleList("• ") },
+                            EditorTool("Numbered list", label = "1. —") { onToggleList("1. ") },
+                            EditorTool("Checklist", label = "☐ ☑") { onToggleList("☐ ") },
+                            EditorTool("Quote", label = "> —") { onToggleList("> ") },
+                            EditorTool("Heading", label = "#") { onToggleList("# ") },
+                        ),
+                        "Sisip" to listOf(
+                            EditorTool("Insert image or GIF", Icons.Default.Image, tag = "insert_image_gif_button", onClick = onInsertImage),
+                            EditorTool("Insert link", Icons.Default.Link, tag = "insert_link_button", onClick = onInsertLink),
+                            EditorTool("Insert icon or ornament", Icons.Default.Mood, tag = "insert_icon_button", onClick = onInsertIcon),
+                            EditorTool("Dash", label = "—") { onInsertQuick("—", 0) },
+                            EditorTool("Quotation marks", label = "“”") { onInsertQuick("“”", 1) },
+                            EditorTool("Tab", label = "Tab") { onInsertQuick("    ", 0) },
+                        ),
+                        "Rata" to aligns.map { (align, icon) ->
+                            EditorTool(
+                                "Text align ${align.label}",
+                                icon,
+                                active = settings.textAlignment == align,
+                                tag = "body_align_${align.id}_button",
+                            ) { onTextAlignmentChange(align) }
+                        } + EditorTool("Title alignment", label = "Judul ↔", tag = "title_align_cycle_button") {
+                            onTitleAlignmentChange(settings.titleAlignment.next())
+                        },
+                        "Edit" to listOf(
+                            EditorTool("Select all", Icons.Default.SelectAll, tag = "select_all_button", onClick = onSelectAll),
+                            EditorTool("Copy", Icons.Default.ContentCopy, tag = "copy_button", onClick = onCopy),
+                            EditorTool("Paste", Icons.Default.ContentPaste, tag = "paste_button", onClick = onPaste),
+                        ),
+                    ),
+                    color = iconColor,
+                    accent = settings.accentColor,
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun QuickFormatChip(label: String, textColor: Color, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = textColor.copy(alpha = 0.88f),
-        )
     }
 }
 

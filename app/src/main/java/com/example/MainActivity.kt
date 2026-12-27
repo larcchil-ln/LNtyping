@@ -82,8 +82,9 @@ class MainActivity : ComponentActivity() {
             }
 
             // Sync edge-to-edge system bar icon colors dynamically with user theme
-            LaunchedEffect(settings.isDarkAppearance) {
-                if (settings.isDarkAppearance) {
+            val darkBars = if (uiState.screen == AppScreen.EDITOR) settings.isPaperDark else settings.isDarkAppearance
+            LaunchedEffect(darkBars) {
+                if (darkBars) {
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
                         navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -137,7 +138,7 @@ class MainActivity : ComponentActivity() {
             ) { uri ->
                 if (uri != null) {
                     val title = uiState.activeDocument?.title ?: "Untitled Draft"
-                    val result = DocumentExporter.writePdf(context, uri, title, uiState.textFieldValue.text, settings)
+                    val result = DocumentExporter.writePdf(context, uri, title, com.example.util.RichTextHelper.toPlain(uiState.textFieldValue.text), settings)
                     viewModel.notifyMessage(
                         if (result.isSuccess) "Exported PDF" else "PDF export failed: ${result.exceptionOrNull()?.message}",
                     )
@@ -166,7 +167,7 @@ class MainActivity : ComponentActivity() {
             }
 
             fun triggerPrint() {
-                DocumentExporter.printDocument(context, currentDocTitle, uiState.textFieldValue.text, settings)
+                DocumentExporter.printDocument(context, currentDocTitle, com.example.util.RichTextHelper.toPlain(uiState.textFieldValue.text), settings)
             }
 
             LNtypingTheme(

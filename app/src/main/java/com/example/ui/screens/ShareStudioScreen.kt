@@ -183,6 +183,7 @@ fun ShareStudioScreen(
 
     // Page Preview state with smooth swipeable multi-page caching
     var paginatedDoc by remember { mutableStateOf<PaginatedEditorialDoc?>(null) }
+    var paginationRevision by remember { mutableIntStateOf(0) }
     var currentPageIndex by remember { mutableIntStateOf(0) }
     var selectedPageIndices by remember { mutableStateOf(setOf(0)) }
     var previewZoom by remember { mutableFloatStateOf(1f) }
@@ -206,7 +207,7 @@ fun ShareStudioScreen(
             EditorialPageRenderer.paginate(context, pageConfig)
         }
         paginatedDoc = doc
-        pagePreviewCache.clear()
+        paginationRevision++
         val validRange = 0 until doc.totalPages
         if (currentPageIndex !in validRange) {
             currentPageIndex = 0
@@ -227,7 +228,7 @@ fun ShareStudioScreen(
     }
 
     // Pre-render visible & adjacent editorial pages off main thread for instant silky sliding
-    LaunchedEffect(shareMode, pageConfig, paginatedDoc, pagerState.currentPage) {
+    LaunchedEffect(shareMode, paginationRevision, pagerState.currentPage) {
         if (shareMode != ShareMode.PAGE) return@LaunchedEffect
         val pDoc = paginatedDoc ?: return@LaunchedEffect
         val baseMax = maxOf(pDoc.pageWidth, pDoc.pageHeight).toFloat()
@@ -235,13 +236,13 @@ fun ShareStudioScreen(
         val targets = listOf(pagerState.currentPage, pagerState.currentPage + 1, pagerState.currentPage - 1)
             .filter { it in 0 until pDoc.totalPages }
             .distinct()
+        // Drop pages outside the window; redraw the rest over the old bitmap to avoid flicker.
+        pagePreviewCache.keys.toList().filter { it !in targets }.forEach { pagePreviewCache.remove(it) }
         targets.forEach { idx ->
-            if (!pagePreviewCache.containsKey(idx)) {
-                val bmp = withContext(Dispatchers.Default) {
-                    EditorialPageRenderer.renderPage(context, pageConfig, pDoc, idx, scale)
-                }
-                pagePreviewCache[idx] = bmp
+            val bmp = withContext(Dispatchers.Default) {
+                EditorialPageRenderer.renderPage(context, pageConfig, pDoc, idx, scale)
             }
+            pagePreviewCache[idx] = bmp
         }
     }
 

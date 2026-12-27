@@ -20,7 +20,8 @@ data class TextStats(
         }
 
     companion object {
-        fun compute(text: String): TextStats {
+        fun compute(raw: String): TextStats {
+            val text = RichTextHelper.toPlain(raw)
             if (text.isEmpty()) return TextStats(0, 0, 0, 1, 0)
             val trimmed = text.trim()
             val words = if (trimmed.isEmpty()) 0 else trimmed.split(Regex("\\s+")).size

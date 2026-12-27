@@ -91,7 +91,7 @@ object WidgetSyncHelper {
             mwIds.forEach { id ->
                 manager.updateAppWidget(
                     id,
-                    buildMyWritingViews(appCtx, id, prefs, targetDoc?.id ?: -1L, targetDoc?.title, targetDoc?.content, targetDoc?.wordCount ?: 0),
+                    buildMyWritingViews(appCtx, id, prefs, targetDoc?.id ?: -1L, targetDoc?.title, targetDoc?.content?.let { com.example.util.RichTextHelper.toPlain(it) }, targetDoc?.wordCount ?: 0),
                 )
             }
 
@@ -112,7 +112,7 @@ object WidgetSyncHelper {
             // 5. Writing Clock
             val wcIds = manager.getAppWidgetIds(ComponentName(appCtx, WritingClockWidgetProvider::class.java))
             wcIds.forEach { id ->
-                val excerpt = targetDoc?.content?.trim()?.take(110)?.ifBlank { null }
+                val excerpt = targetDoc?.content?.let { com.example.util.RichTextHelper.toPlain(it) }?.trim()?.take(110)?.ifBlank { null }
                     ?: dailyQuote.first
                 manager.updateAppWidget(
                     id,

@@ -94,8 +94,6 @@ fun DocumentsScreen(
     onRenameDocument: (Long, String) -> Unit,
     onDeleteDocument: (Long) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
-
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites, 2=Recent
     var pendingDeleteDoc by remember { mutableStateOf<DocumentEntity?>(null) }
     var pendingRenameDoc by remember { mutableStateOf<DocumentEntity?>(null) }
@@ -414,7 +412,7 @@ private fun DocumentCard(
                 }
             }
 
-            val snippet = document.content.trim().ifEmpty { "Blank sheet — tap to begin typing." }
+            val snippet = com.example.util.RichTextHelper.toPlain(document.content).trim().ifEmpty { "Blank sheet — tap to begin typing." }
             Text(
                 text = snippet,
                 fontFamily = CourierPrimeFontFamily,

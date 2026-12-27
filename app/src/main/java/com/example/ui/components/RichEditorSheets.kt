@@ -382,7 +382,7 @@ fun MediaAttachmentsStrip(
 }
 
 @Composable
-private fun AttachmentVisual(
+internal fun AttachmentVisual(
     attachment: RichAttachment,
     modifier: Modifier = Modifier,
 ) {

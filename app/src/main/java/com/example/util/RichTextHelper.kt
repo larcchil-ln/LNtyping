@@ -24,9 +24,37 @@ data class RichAttachment(
     val rawToken: String,
     val label: String,
     val path: String,
+    val layout: ImageLayout = ImageLayout(),
 ) {
     val isGif: Boolean
         get() = path.lowercase(Locale.ROOT).substringBefore('?').endsWith(".gif")
+}
+
+/** Placement of a floating image. x and width are fractions of the page, y is in dp. */
+data class ImageLayout(
+    val width: Float = 0.7f,
+    val x: Float = 0.15f,
+    val y: Int? = null,
+    val crop: Int = 0,
+) {
+    fun encode(): String =
+        "w=${(width * 1000).toInt()}&x=${(x * 1000).toInt()}&c=$crop" + (y?.let { "&y=$it" } ?: "")
+
+    companion object {
+        fun decode(raw: String): ImageLayout {
+            val map = raw.split('&').mapNotNull {
+                val key = it.substringBefore('=')
+                val value = it.substringAfter('=', "").toIntOrNull()
+                if (value == null) null else key to value
+            }.toMap()
+            return ImageLayout(
+                width = ((map["w"] ?: 700) / 1000f).coerceIn(0.25f, 1f),
+                x = ((map["x"] ?: 150) / 1000f).coerceIn(0f, 0.75f),
+                y = map["y"],
+                crop = (map["c"] ?: 0).coerceIn(0, 3),
+            )
+        }
+    }
 }
 
 data class RichLink(
@@ -62,79 +90,333 @@ object RichTextHelper {
         return if (trimmed.contains('.')) "https://$trimmed" else null
     }
 
-    /** Toggles an inline marker pair around the current selection or inserts an empty pair at cursor. */
+    /** A formatted region. open until start and end until close are hidden markers. */
+    private data class Span(val kind: String, val open: Int, val start: Int, val end: Int, val close: Int)
+
+    private class Markup(val hidden: BooleanArray, val spans: List<Span>)
+
+    private const val LINK = "link"
+    private val linePrefixRegex = Regex("""^(• |☐ |☑ |> |# |\d+\. )""")
+
+    private fun parse(text: String): Markup {
+        val hidden = BooleanArray(text.length)
+        val spans = mutableListOf<Span>()
+        val work = text.toCharArray()
+        fun hide(from: Int, to: Int) {
+            for (i in from until to) {
+                hidden[i] = true
+                work[i] = '\u0001'
+            }
+        }
+        // Attachments and link URLs go first: their paths may contain '_' or '*'.
+        attachmentRegex.findAll(text).forEach { m ->
+            var to = m.range.last + 1
+            if (to < text.length && text[to] == '\n') to++
+            hide(m.range.first, to)
+        }
+        linkRegex.findAll(String(work)).forEach { m ->
+            val label = m.groups[1]!!.range
+            spans += Span(LINK, m.range.first, label.first, label.last + 1, m.range.last + 1)
+            hide(m.range.first, label.first)
+            hide(label.last + 1, m.range.last + 1)
+        }
+        // Repeat until stable so nested and stacked markers are all consumed.
+        var changed = true
+        while (changed) {
+            changed = false
+            for ((marker, regex) in listOf("**" to boldRegex, "__" to underlineRegex, "*" to italicRegex)) {
+                regex.findAll(String(work)).toList().forEach { m ->
+                    val open = m.range.first
+                    val close = m.range.last + 1
+                    spans += Span(marker, open, open + marker.length, close - marker.length, close)
+                    hide(open, open + marker.length)
+                    hide(close - marker.length, close)
+                    changed = true
+                }
+            }
+        }
+        return Markup(hidden, spans)
+    }
+
+    /** Markup plus the empty marker pair currently being typed into at the cursor. */
+    private fun hiddenAt(text: String, cursor: Int, markup: Markup): BooleanArray {
+        val hidden = markup.hidden.copyOf()
+        for (marker in listOf("**", "__", "*")) {
+            val n = marker.length
+            if (cursor - n >= 0 && cursor + n <= text.length &&
+                text.substring(cursor - n, cursor + n) == marker + marker &&
+                (cursor - n until cursor + n).none { hidden[it] }
+            ) {
+                for (i in cursor - n until cursor + n) hidden[i] = true
+                break
+            }
+        }
+        return hidden
+    }
+
+    /** Converts a raw text offset to the offset in the marker-free text shown on screen. */
+    fun visibleOffset(text: String, offset: Int): Int {
+        val hidden = hiddenAt(text, offset, parse(text))
+        return (0 until offset.coerceIn(0, text.length)).count { !hidden[it] }
+    }
+
+    /** Text without formatting markers or attachment tokens, for previews and counters. */
+    fun toPlain(text: String): String {
+        val hidden = parse(text).hidden
+        return buildString { text.forEachIndexed { i, c -> if (!hidden[i]) append(c) } }
+    }
+
+    private fun trimRange(text: String, hidden: BooleanArray, from: Int, to: Int): Pair<Int, Int> {
+        var s = from
+        var e = to
+        while (s < e && (hidden[s] || text[s].isWhitespace())) s++
+        while (e > s && (hidden[e - 1] || text[e - 1].isWhitespace())) e--
+        return s to e
+    }
+
+    private fun lineRanges(text: String, from: Int, to: Int): List<Pair<Int, Int>> {
+        val result = mutableListOf<Pair<Int, Int>>()
+        var s = from
+        for (i in from until to) {
+            if (text[i] == '\n') {
+                result += s to i
+                s = i + 1
+            }
+        }
+        result += s to to
+        return result
+    }
+
+    /** Toggles Bold / Italic / Underline on the selection, or on the word / position at the cursor. */
     fun toggleInlineWrap(value: TextFieldValue, marker: String): TextFieldValue {
+        var text = value.text
+        val n = marker.length
+        var from = value.selection.min.coerceIn(0, text.length)
+        var to = value.selection.max.coerceIn(0, text.length)
+
+        if (from == to) {
+            if (from - n >= 0 && from + n <= text.length &&
+                text.substring(from - n, from + n) == marker + marker
+            ) {
+                return TextFieldValue(text.removeRange(from - n, from + n), TextRange(from - n))
+            }
+            val span = parse(text).spans.firstOrNull { it.kind == marker && from >= it.start && from <= it.end }
+            if (span != null) {
+                // At the end of a formatted run: step outside so typing continues unformatted.
+                if (from == span.end) return value.copy(selection = TextRange(span.close), composition = null)
+                val next = text.removeRange(span.end, span.close).removeRange(span.open, span.start)
+                return TextFieldValue(next, TextRange(from - n))
+            }
+            val midWord = from > 0 && from < text.length &&
+                text[from - 1].isLetterOrDigit() && text[from].isLetterOrDigit()
+            if (!midWord) {
+                val next = text.substring(0, from) + marker + marker + text.substring(from)
+                return TextFieldValue(next, TextRange(from + n))
+            }
+            while (from > 0 && text[from - 1].isLetterOrDigit()) from--
+            while (to < text.length && text[to].isLetterOrDigit()) to++
+        }
+
+        val first = parse(text)
+        val lines = lineRanges(text, from, to)
+            .map { trimRange(text, first.hidden, it.first, it.second) }
+            .filter { it.first < it.second }
+        if (lines.isEmpty()) return value
+        val removing = lines.all { (s, e) ->
+            first.spans.any { it.kind == marker && it.start <= s && e <= it.end }
+        }
+
+        var newStart = -1
+        var newEnd = -1
+        // Back to front so earlier offsets stay valid.
+        for ((s0, e0) in lines.asReversed()) {
+            val markup = parse(text)
+            var s = s0
+            var e = e0
+            val replacement: String
+            var cutFrom: Int
+            var cutTo: Int
+            var selOffset: Int
+            var selLength: Int
+            if (removing) {
+                val span = markup.spans.firstOrNull { it.kind == marker && it.start <= s && e <= it.end } ?: continue
+                fun wrap(part: String): String {
+                    val core = part.trim()
+                    if (core.isEmpty()) return part
+                    return part.takeWhile { it.isWhitespace() } + marker + core + marker +
+                        part.takeLastWhile { it.isWhitespace() }
+                }
+                val left = wrap(text.substring(span.start, s))
+                val right = wrap(text.substring(e, span.end))
+                replacement = left + text.substring(s, e) + right
+                cutFrom = span.open
+                cutTo = span.close
+                selOffset = left.length
+                selLength = e - s
+            } else {
+                // Grow the range so new markers never cross existing ones.
+                var grown = true
+                while (grown) {
+                    grown = false
+                    markup.spans.forEach {
+                        val overlaps = it.open < e && s < it.close
+                        val contains = it.start <= s && e <= it.end
+                        val inside = s <= it.open && it.close <= e
+                        if (overlaps && !contains && !inside) {
+                            s = minOf(s, it.open)
+                            e = maxOf(e, it.close)
+                            grown = true
+                        }
+                    }
+                }
+                val drop = BooleanArray(text.length)
+                markup.spans.filter { it.kind == marker && it.open >= s && it.close <= e }.forEach {
+                    for (i in it.open until it.start) drop[i] = true
+                    for (i in it.end until it.close) drop[i] = true
+                }
+                val inner = buildString { for (i in s until e) if (!drop[i]) append(text[i]) }
+                replacement = marker + inner + marker
+                cutFrom = s
+                cutTo = e
+                selOffset = n
+                selLength = inner.length
+            }
+            val delta = replacement.length - (cutTo - cutFrom)
+            text = text.substring(0, cutFrom) + replacement + text.substring(cutTo)
+            if (newEnd == -1) newEnd = cutFrom + selOffset + selLength else newEnd += delta
+            newStart = cutFrom + selOffset
+        }
+        return TextFieldValue(text, TextRange(newStart.coerceIn(0, text.length), newEnd.coerceIn(0, text.length)))
+    }
+
+    /** True when the cursor or selection sits inside the given formatting. */
+    fun isFormatActive(value: TextFieldValue, marker: String): Boolean {
         val text = value.text
-        val start = value.selection.min.coerceIn(0, text.length)
-        val end = value.selection.max.coerceIn(0, text.length)
-        val mLen = marker.length
-
-        if (start == end) {
-            val inserted = marker + marker
-            val next = text.substring(0, start) + inserted + text.substring(end)
-            return value.copy(
-                text = next,
-                selection = TextRange(start + mLen),
-            )
+        val markup = parse(text)
+        var s = value.selection.min.coerceIn(0, text.length)
+        var e = value.selection.max.coerceIn(0, text.length)
+        if (s != e) {
+            val trimmed = trimRange(text, markup.hidden, s, e)
+            s = trimmed.first
+            e = trimmed.second
         }
+        return markup.spans.any { it.kind == marker && it.start <= s && e <= it.end }
+    }
 
-        val selected = text.substring(start, end)
-        // Case 1: Selection itself starts and ends with marker
-        if (selected.length >= mLen * 2 &&
-            selected.startsWith(marker) &&
-            selected.endsWith(marker) &&
-            !(marker == "*" && selected.startsWith("**") && selected.endsWith("**"))
+    /**
+     * Fixes up single keystrokes so hidden markers never break: backspace skips them,
+     * Enter stays outside them, and lists continue on the next line.
+     */
+    fun adjustEdit(old: TextFieldValue, new: TextFieldValue): TextFieldValue {
+        if (!old.selection.collapsed || !new.selection.collapsed) return new
+        val a = old.text
+        val b = new.text
+        val cursor = new.selection.start
+        if (b.length == a.length - 1 && old.selection.start == cursor + 1 &&
+            a.removeRange(cursor, cursor + 1) == b
         ) {
-            val inner = selected.substring(mLen, selected.length - mLen)
-            val next = text.substring(0, start) + inner + text.substring(end)
-            return value.copy(
-                text = next,
-                selection = TextRange(start, start + inner.length),
-            )
+            val c = old.selection.start
+            for (marker in listOf("**", "__", "*")) {
+                val n = marker.length
+                if (c - n >= 0 && c + n <= a.length && a.substring(c - n, c + n) == marker + marker) {
+                    return TextFieldValue(a.removeRange(c - n, c + n), TextRange(c - n))
+                }
+            }
+            val markup = parse(a)
+            var target = cursor
+            while (target >= 0 && markup.hidden[target]) target--
+            if (target < 0) return old
+            var from = target
+            var to = target + 1
+            var grown = true
+            while (grown) {
+                grown = false
+                markup.spans.firstOrNull { it.start == from && it.end == to }?.let {
+                    from = it.open
+                    to = it.close
+                    grown = true
+                }
+            }
+            return TextFieldValue(a.removeRange(from, to), TextRange(from))
         }
-
-        // Case 2: Text directly outside the selection is wrapped in marker
-        val hasBefore = start >= mLen && text.substring(start - mLen, start) == marker
-        val hasAfter = end + mLen <= text.length && text.substring(end, end + mLen) == marker
-        val outsideIsBoldInsteadOfItalic = marker == "*" &&
-            start >= 2 && text.substring(start - 2, start) == "**" &&
-            end + 2 <= text.length && text.substring(end, end + 2) == "**"
-
-        if (hasBefore && hasAfter && !outsideIsBoldInsteadOfItalic) {
-            val next = text.substring(0, start - mLen) + selected + text.substring(end + mLen)
-            val newStart = start - mLen
-            return value.copy(
-                text = next,
-                selection = TextRange(newStart, newStart + selected.length),
-            )
+        val at = cursor - 1
+        if (b.length == a.length + 1 && old.selection.start == at && at >= 0 && b[at] == '\n' &&
+            b.removeRange(at, at + 1) == a
+        ) {
+            return handleReturn(a, at)
         }
+        return new
+    }
 
-        // Case 3: Wrap selected text with marker
-        val wrapped = marker + selected + marker
-        val next = text.substring(0, start) + wrapped + text.substring(end)
-        return value.copy(
-            text = next,
-            selection = TextRange(start + mLen, start + mLen + selected.length),
+    private fun handleReturn(text: String, cursor: Int): TextFieldValue {
+        val spans = parse(text).spans.filter { it.kind != LINK }
+        var at = cursor
+        while (true) {
+            at = spans.firstOrNull { it.end == at }?.close ?: break
+        }
+        val around = spans.filter { it.start < at && at < it.end }.sortedBy { it.open }
+        val closing = around.asReversed().joinToString("") { it.kind }
+        val opening = around.joinToString("") { it.kind }
+
+        val lineStart = text.lastIndexOf('\n', at - 1).let { if (at == 0) 0 else it + 1 }
+        val line = text.substring(lineStart, at)
+        val prefix = linePrefixRegex.find(line)?.value ?: ""
+        val isList = prefix.isNotEmpty() && prefix != "# " && prefix != "> "
+        if (isList && line.length == prefix.length) {
+            return TextFieldValue(text.removeRange(lineStart, at), TextRange(lineStart))
+        }
+        val nextPrefix = when {
+            !isList -> ""
+            prefix.first().isDigit() -> "${(prefix.dropLast(2).toIntOrNull() ?: 0) + 1}. "
+            prefix == "☑ " -> "☐ "
+            else -> prefix
+        }
+        val insert = closing + "\n" + nextPrefix + opening
+        return TextFieldValue(
+            text.substring(0, at) + insert + text.substring(at),
+            TextRange(at + insert.length),
         )
     }
 
-    /** Returns true if cursor/selection currently sits inside the given formatting marker. */
-    fun isFormatActive(value: TextFieldValue, marker: String): Boolean {
+    /** Adds or removes a list / quote / heading prefix on every selected line. */
+    fun toggleLinePrefix(value: TextFieldValue, kind: String): TextFieldValue {
         val text = value.text
-        val start = value.selection.min.coerceIn(0, text.length)
-        val end = value.selection.max.coerceIn(0, text.length)
-        val mLen = marker.length
-        if (start != end) {
-            val sel = text.substring(start, end)
-            if (sel.length >= mLen * 2 && sel.startsWith(marker) && sel.endsWith(marker)) {
-                return !(marker == "*" && sel.startsWith("**") && sel.endsWith("**"))
-            }
+        val from = value.selection.min.coerceIn(0, text.length)
+        val to = value.selection.max.coerceIn(0, text.length)
+        val first = if (from == 0) 0 else text.lastIndexOf('\n', from - 1) + 1
+        val last = text.indexOf('\n', to).let { if (it < 0) text.length else it }
+        val lines = text.substring(first, last).split('\n')
+        fun has(line: String): Boolean = when (kind) {
+            "1. " -> Regex("""^\d+\. """).containsMatchIn(line)
+            "☐ " -> line.startsWith("☐ ") || line.startsWith("☑ ")
+            else -> line.startsWith(kind)
         }
-        val before = start >= mLen && text.substring(start - mLen, start) == marker
-        val after = end + mLen <= text.length && text.substring(end, end + mLen) == marker
-        if (!before || !after) return false
-        if (marker == "*" && start >= 2 && text.substring(start - 2, start) == "**") return false
-        return true
+        val all = lines.all(::has)
+        // Checklist cycles: unchecked, checked, removed.
+        val check = kind == "☐ " && all && lines.any { it.startsWith("☐ ") }
+        val result = lines.mapIndexed { i, line ->
+            val body = line.replaceFirst(linePrefixRegex, "")
+            when {
+                check -> "☑ $body"
+                all -> body
+                kind == "1. " -> "${i + 1}. $body"
+                else -> kind + body
+            }
+        }.joinToString("\n")
+        val next = text.substring(0, first) + result + text.substring(last)
+        val selection = if (from == to) {
+            val delta = result.length - (last - first)
+            TextRange((from + delta).coerceIn(first, next.length))
+        } else {
+            TextRange(first, first + result.length)
+        }
+        return TextFieldValue(next, selection)
+    }
+
+    /** Rewrites one attachment token with new size, position and crop. */
+    fun updateAttachment(text: String, item: RichAttachment, layout: ImageLayout): String {
+        val token = "![${item.label}](${item.path}#${layout.encode()})"
+        return text.replaceFirst(item.rawToken, token)
     }
 
     fun insertLinkToken(value: TextFieldValue, label: String, safeUrl: String): TextFieldValue {
@@ -171,7 +453,8 @@ object RichTextHelper {
             RichAttachment(
                 rawToken = m.value,
                 label = m.groupValues[1].ifBlank { "Image" },
-                path = m.groupValues[2],
+                path = m.groupValues[2].substringBefore('#'),
+                layout = ImageLayout.decode(m.groupValues[2].substringAfter('#', "")),
             )
         }.toList()
 
@@ -216,112 +499,71 @@ object RichTextHelper {
             attachmentRegex.replace(raw, "").replace(Regex("\n{3,}"), "\n\n").trimEnd('\n')
         } else raw
 
+        val markup = parse(source)
         val builder = SpannableStringBuilder()
-        var idx = 0
-        val len = source.length
-        while (idx < len) {
-            // Bold **...**
-            val boldMatch = boldRegex.matchAt(source, idx)
-            if (boldMatch != null) {
-                val startOut = builder.length
-                builder.append(boldMatch.groupValues[1])
-                builder.setSpan(StyleSpan(Typeface.BOLD), startOut, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                idx = boldMatch.range.last + 1
-                continue
+        val map = IntArray(source.length + 1)
+        source.forEachIndexed { i, c ->
+            map[i] = builder.length
+            if (!markup.hidden[i]) builder.append(c)
+        }
+        map[source.length] = builder.length
+        markup.spans.forEach {
+            val from = map[it.start]
+            val to = map[it.end]
+            val styles: List<Any> = when (it.kind) {
+                "**" -> listOf(StyleSpan(Typeface.BOLD))
+                "*" -> listOf(StyleSpan(Typeface.ITALIC))
+                "__" -> listOf(UnderlineSpan())
+                else -> listOf(ForegroundColorSpan(accentColor), UnderlineSpan())
             }
-            // Underline __...__
-            val underMatch = underlineRegex.matchAt(source, idx)
-            if (underMatch != null) {
-                val startOut = builder.length
-                builder.append(underMatch.groupValues[1])
-                builder.setSpan(UnderlineSpan(), startOut, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                idx = underMatch.range.last + 1
-                continue
-            }
-            // Italic *...*
-            val italicMatch = italicRegex.matchAt(source, idx)
-            if (italicMatch != null) {
-                val startOut = builder.length
-                builder.append(italicMatch.groupValues[1])
-                builder.setSpan(StyleSpan(Typeface.ITALIC), startOut, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                idx = italicMatch.range.last + 1
-                continue
-            }
-            // Link [label](url)
-            val linkMatch = linkRegex.matchAt(source, idx)
-            if (linkMatch != null) {
-                val startOut = builder.length
-                builder.append(linkMatch.groupValues[1])
-                builder.setSpan(ForegroundColorSpan(accentColor), startOut, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                builder.setSpan(UnderlineSpan(), startOut, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                idx = linkMatch.range.last + 1
-                continue
-            }
-            builder.append(source[idx])
-            idx++
+            styles.forEach { style -> builder.setSpan(style, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         }
         return builder
     }
 
-    /**
-     * Identity-offset VisualTransformation rendering Bold, Italic, Underline, Links, and muted
-     * media markers live inside BasicTextField without disrupting cursor, selection, or undo offsets.
-     */
+    /** Shows formatting without its markers, mapping cursor offsets between raw and shown text. */
     fun visualTransformation(
         accentColor: Color,
-        inkColor: Color,
+        cursor: Int,
     ): VisualTransformation = VisualTransformation { original ->
         val text = original.text
-        if (text.isEmpty()) {
-            return@VisualTransformation TransformedText(original, OffsetMapping.Identity)
+        val markup = parse(text)
+        val hidden = hiddenAt(text, cursor, markup)
+        val toShown = IntArray(text.length + 1)
+        val shownToRaw = ArrayList<Int>()
+        val shown = StringBuilder()
+        text.forEachIndexed { i, c ->
+            toShown[i] = shown.length
+            if (!hidden[i]) {
+                shown.append(c)
+                shownToRaw.add(i)
+            }
         }
-        val markerStyle = SpanStyle(color = inkColor.copy(alpha = 0.24f), fontSize = 11.sp)
-        val annotated = AnnotatedString.Builder(text)
-
-        boldRegex.findAll(text).forEach { m ->
-            val innerStart = m.range.first + 2
-            val innerEnd = m.range.last - 1
-            annotated.addStyle(markerStyle, m.range.first, innerStart)
-            annotated.addStyle(SpanStyle(fontWeight = FontWeight.Bold), innerStart, innerEnd)
-            annotated.addStyle(markerStyle, innerEnd, m.range.last + 1)
+        toShown[text.length] = shown.length
+        val annotated = AnnotatedString.Builder(shown.toString())
+        // Underline and link decorations are merged so one does not replace the other.
+        val underlined = markup.spans.filter { it.kind == "__" || it.kind == LINK }
+        markup.spans.forEach {
+            val style = when (it.kind) {
+                "**" -> SpanStyle(fontWeight = FontWeight.Bold)
+                "*" -> SpanStyle(fontStyle = FontStyle.Italic)
+                LINK -> SpanStyle(color = accentColor)
+                else -> null
+            }
+            if (style != null) annotated.addStyle(style, toShown[it.start], toShown[it.end])
         }
-
-        italicRegex.findAll(text).forEach { m ->
-            val innerStart = m.range.first + 1
-            val innerEnd = m.range.last
-            annotated.addStyle(markerStyle, m.range.first, innerStart)
-            annotated.addStyle(SpanStyle(fontStyle = FontStyle.Italic), innerStart, innerEnd)
-            annotated.addStyle(markerStyle, innerEnd, m.range.last + 1)
+        underlined.forEach {
+            annotated.addStyle(SpanStyle(textDecoration = TextDecoration.Underline), toShown[it.start], toShown[it.end])
         }
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int = toShown[offset.coerceIn(0, text.length)]
 
-        underlineRegex.findAll(text).forEach { m ->
-            val innerStart = m.range.first + 2
-            val innerEnd = m.range.last - 1
-            annotated.addStyle(markerStyle, m.range.first, innerStart)
-            annotated.addStyle(SpanStyle(textDecoration = TextDecoration.Underline), innerStart, innerEnd)
-            annotated.addStyle(markerStyle, innerEnd, m.range.last + 1)
+            override fun transformedToOriginal(offset: Int): Int = when {
+                shownToRaw.isEmpty() -> 0
+                offset <= 0 -> shownToRaw[0]
+                else -> shownToRaw[(offset - 1).coerceAtMost(shownToRaw.lastIndex)] + 1
+            }
         }
-
-        linkRegex.findAll(text).forEach { m ->
-            val labelGroup = m.groups[1] ?: return@forEach
-            val urlStart = labelGroup.range.last + 1
-            annotated.addStyle(markerStyle, m.range.first, m.range.first + 1)
-            annotated.addStyle(
-                SpanStyle(color = accentColor, textDecoration = TextDecoration.Underline),
-                labelGroup.range.first,
-                labelGroup.range.last + 1,
-            )
-            annotated.addStyle(markerStyle, urlStart, m.range.last + 1)
-        }
-
-        attachmentRegex.findAll(text).forEach { m ->
-            annotated.addStyle(
-                SpanStyle(color = accentColor.copy(alpha = 0.58f), fontSize = 11.sp),
-                m.range.first,
-                m.range.last + 1,
-            )
-        }
-
-        TransformedText(annotated.toAnnotatedString(), OffsetMapping.Identity)
+        TransformedText(annotated.toAnnotatedString(), mapping)
     }
 }

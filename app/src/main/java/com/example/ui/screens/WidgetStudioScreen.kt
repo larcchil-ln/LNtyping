@@ -279,7 +279,7 @@ fun WidgetStudioScreen(
                 muted = previewMuted,
                 fontFamily = previewFont,
                 showBranding = localPrefs.showBranding,
-                previewMain = selectedDoc?.content?.trim()?.take(130)?.ifBlank { null } ?: "Tap to open your sheet and continue writing.",
+                previewMain = selectedDoc?.content?.let { com.example.util.RichTextHelper.toPlain(it) }?.trim()?.take(130)?.ifBlank { null } ?: "Tap to open your sheet and continue writing.",
                 previewFooter = "${selectedDoc?.title ?: "Untitled Draft"} · ${selectedDoc?.wordCount ?: 0} words",
                 onPin = { pinWidget(MyWritingWidgetProvider::class.java, "My Writing") },
             )
@@ -322,7 +322,7 @@ fun WidgetStudioScreen(
                 muted = previewMuted,
                 fontFamily = previewFont,
                 showBranding = localPrefs.showBranding,
-                previewMain = "09:41  ·  " + (selectedDoc?.content?.trim()?.take(60)?.ifBlank { null } ?: "Take a quiet minute and write."),
+                previewMain = "09:41  ·  " + (selectedDoc?.content?.let { com.example.util.RichTextHelper.toPlain(it) }?.trim()?.take(60)?.ifBlank { null } ?: "Take a quiet minute and write."),
                 previewFooter = "Live Android clock & excerpt",
                 onPin = { pinWidget(WritingClockWidgetProvider::class.java, "Writing Clock") },
             )
