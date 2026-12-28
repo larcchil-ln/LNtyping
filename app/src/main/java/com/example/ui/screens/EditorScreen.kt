@@ -2,6 +2,11 @@
 
 package com.example.ui.screens
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Visibility
@@ -247,6 +252,9 @@ fun EditorScreen(
     val focusRequester = remember { FocusRequester() }
     val scrollState = rememberScrollState()
 
+    // A document with text opens for reading; a double tap starts editing.
+    var editing by remember(uiState.activeDocument?.id) { mutableStateOf(uiState.textFieldValue.text.isEmpty()) }
+    LaunchedEffect(uiState.activeDocument?.id) { scrollState.scrollTo(0) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showInsertLinkDialog by remember { mutableStateOf(false) }
@@ -302,13 +310,22 @@ fun EditorScreen(
     // Focus the page on open so the blinking cursor is visible right away.
     LaunchedEffect(uiState.activeDocument?.id) {
         delay(300)
-        runCatching { focusRequester.requestFocus() }
+        if (editing) runCatching { focusRequester.requestFocus() }
     }
     LaunchedEffect(settings.showVirtualKeyboard, uiState.textFieldValue.selection) {
         caretVisible = true
         while (settings.showVirtualKeyboard) {
             delay(530)
             caretVisible = !caretVisible
+        }
+    }
+
+    var wasReading by remember(uiState.activeDocument?.id) { mutableStateOf(!editing) }
+    LaunchedEffect(editing) {
+        if (editing && wasReading) {
+            wasReading = false
+            focusRequester.requestFocus()
+            if (!settings.showVirtualKeyboard) keyboardController?.show()
         }
     }
 
@@ -400,7 +417,7 @@ fun EditorScreen(
         targetCursorX = if (uiState.textFieldValue.text.isEmpty()) alignedFallbackX else cursorRect.center.x
         targetCursorY = cursorRect.center.y
 
-        if (settings.autoCenterLineEnabled && viewportHeightPx > 100f) {
+        if (editing && settings.autoCenterLineEnabled && viewportHeightPx > 100f) {
             val lineY = bodyTopPx - viewportTopPx + cursorRect.center.y
             val desiredLinePos = viewportHeightPx * 0.42f
             val targetScroll = (scrollState.value + lineY - desiredLinePos)
@@ -774,12 +791,30 @@ fun EditorScreen(
                             translationY = impactOffsetY.value
                         }
                         .background(paperBg)
+                        .pointerInput(editing) {
+                            if (editing) return@pointerInput
+                            var lastUp = 0L
+                            var lastAt = Offset.Zero
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val second = down.uptimeMillis - lastUp < 300 &&
+                                    (down.position - lastAt).getDistance() < 48.dp.toPx()
+                                // Swallow the second tap so it does not select a word that typing would replace.
+                                if (second) down.consume()
+                                val up = waitForUpOrCancellation(PointerEventPass.Initial)
+                                if (up != null && up.uptimeMillis - down.uptimeMillis < 250) {
+                                    if (second) { up.consume(); editing = true }
+                                    lastUp = up.uptimeMillis
+                                    lastAt = up.position
+                                } else lastUp = 0L
+                            }
+                        }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                         ) {
-                            focusRequester.requestFocus()
-                            if (!settings.showVirtualKeyboard) {
+                            if (editing) focusRequester.requestFocus()
+                            if (editing && !settings.showVirtualKeyboard) {
                                 keyboardController?.show()
                             }
                         },
@@ -942,7 +977,7 @@ fun EditorScreen(
                             BasicTextField(
                                 value = uiState.textFieldValue,
                                 onValueChange = onTextChanged,
-                                readOnly = settings.showVirtualKeyboard,
+                                readOnly = !editing || settings.showVirtualKeyboard,
                                 textStyle = textStyle,
                                 cursorBrush = SolidColor(settings.accentColor),
                                 visualTransformation = richVisualTransformation,
@@ -1003,7 +1038,7 @@ fun EditorScreen(
                                                 drawContent()
                                                 // readOnly hides the system cursor, so draw one for the typewriter keyboard.
                                                 val layout = textLayoutResult
-                                                if (settings.showVirtualKeyboard && caretVisible && layout != null) {
+                                                if (editing && settings.showVirtualKeyboard && caretVisible && layout != null) {
                                                     val offset = RichTextHelper.visibleOffset(
                                                         uiState.textFieldValue.text,
                                                         uiState.textFieldValue.selection.end,
@@ -1185,6 +1220,21 @@ fun EditorScreen(
             )
         }
 
+        val range = uiState.textFieldValue.selection
+        if (!range.collapsed && range.max <= uiState.textFieldValue.text.length) {
+            val picked = uiState.textFieldValue.text.substring(range.min, range.max)
+            fun copy() = clipboardManager.setText(AnnotatedString(RichTextHelper.toPlain(picked)))
+            Row(Modifier.fillMaxWidth().background(paperBg), horizontalArrangement = Arrangement.SpaceEvenly) {
+                androidx.compose.material3.TextButton({ copy(); onNotify("Teks disalin") }) { Text("Salin", color = settings.accentColor) }
+                androidx.compose.material3.TextButton({
+                    copy()
+                    onTextChanged(TextFieldValue(uiState.textFieldValue.text.removeRange(range.min, range.max), TextRange(range.min)))
+                    onNotify("Teks dipotong")
+                }) { Text("Potong", color = settings.accentColor) }
+                androidx.compose.material3.TextButton(onSelectAll) { Text("Pilih semua", color = settings.accentColor) }
+            }
+        }
+
         // Full writing toolbar, opened from the quick bar
         AnimatedVisibility(
             visible = formatBarOpen,
@@ -1312,7 +1362,7 @@ fun EditorScreen(
 
         // Optional tactile virtual mechanical keyboard
         AnimatedVisibility(
-            visible = settings.showVirtualKeyboard,
+            visible = editing && settings.showVirtualKeyboard,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
         ) {

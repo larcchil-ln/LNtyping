@@ -159,9 +159,9 @@ class TypewriterViewModel(application: Application) : AndroidViewModel(applicati
     private fun setActiveDocument(doc: DocumentEntity, navigateToEditor: Boolean = true) {
         val textValue = TextFieldValue(
             text = doc.content,
-            selection = TextRange(doc.content.length),
+            selection = TextRange(0),
         )
-        undoHistory.reset(doc.content, doc.content.length)
+        undoHistory.reset(doc.content, 0)
         _uiState.value = _uiState.value.copy(
             isReady = true,
             screen = if (navigateToEditor) AppScreen.EDITOR else _uiState.value.screen,

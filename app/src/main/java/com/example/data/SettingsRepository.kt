@@ -13,11 +13,30 @@ import com.example.model.EditorTextAlignment
 import com.example.model.TypewriterFont
 import com.example.model.TypewriterSettings
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "ln_typing_prefs")
 
 class SettingsRepository(private val context: Context) {
+
+    suspend fun exportRaw(): Map<String, Any> =
+        context.dataStore.data.first().asMap().entries.associate { it.key.name to it.value }
+
+    suspend fun importRaw(values: Map<String, Any>) {
+        context.dataStore.edit { p ->
+            p.clear()
+            values.forEach { (k, v) ->
+                when (v) {
+                    is String -> p[stringPreferencesKey(k)] = v
+                    is Boolean -> p[booleanPreferencesKey(k)] = v
+                    is Long -> p[longPreferencesKey(k)] = v
+                    is Float -> p[floatPreferencesKey(k)] = v
+                    is Int -> p[androidx.datastore.preferences.core.intPreferencesKey(k)] = v
+                }
+            }
+        }
+    }
 
     private object Keys {
         val PRESET_ID = stringPreferencesKey("preset_id")

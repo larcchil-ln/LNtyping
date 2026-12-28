@@ -94,7 +94,7 @@ fun SettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Style", "Type", "Studio", "Export")
+    val tabs = listOf("Style", "Type", "Studio", "Export", "Data")
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -174,6 +174,7 @@ fun SettingsSheet(
                     0 -> StyleSettingsSection(settings, onApplyPreset, onUpdateSettings)
                     1 -> TypographySettingsSection(settings, onUpdateSettings)
                     2 -> StudioExperienceSection(settings, onUpdateSettings, onTestSound, { onDismiss(); onOpenWidgetStudio() })
+                    4 -> BackupSection()
                     3 -> ExportSettingsSection(
                         settings = settings,
                         onOpenShareStudio = { onDismiss(); onOpenShareStudio() },

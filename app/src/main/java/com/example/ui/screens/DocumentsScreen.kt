@@ -6,6 +6,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -72,6 +74,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -110,6 +114,17 @@ fun DocumentsScreen(
     var gear by remember { mutableStateOf(false) }
     var themes by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
+    var backup by remember { mutableStateOf(false) }
+    // The note waiting for its PIN, whether we are creating one, and what to do afterwards.
+    var lockAsk by remember { mutableStateOf<Triple<DocumentEntity, Boolean, () -> Unit>?>(null) }
+    fun guard(doc: DocumentEntity, action: () -> Unit) {
+        if (com.example.data.NoteLock.isLocked(context, doc.id)) lockAsk = Triple(doc, false, action) else action()
+    }
+    fun toggleLock(doc: DocumentEntity) {
+        lockAsk = if (com.example.data.NoteLock.isLocked(context, doc.id))
+            Triple(doc, false, { com.example.data.NoteLock.remove(context, doc.id) })
+        else Triple(doc, true, {})
+    }
     var reminding by remember { mutableStateOf<Pair<Long?, String>?>(null) }
     val homePrefs = remember { context.getSharedPreferences("home", android.content.Context.MODE_PRIVATE) }
     var themeIndex by remember { mutableIntStateOf(homePrefs.getInt("theme", 0)) }
@@ -137,7 +152,9 @@ fun DocumentsScreen(
     }
     val shownFiles = if (filterTab == 2) recentFiles.filter { it.name.contains(searchQuery, ignoreCase = true) } else emptyList()
 
-    val filteredDocs = remember(documents, filterTab) {
+    // Search must not reveal what is inside a locked note, so match those by title only.
+    val visible = documents.filter { !com.example.data.NoteLock.isLocked(context, it.id) || it.title.contains(searchQuery.trim(), ignoreCase = true) }
+    val filteredDocs = visible.let { documents ->
         when (filterTab) {
             1 -> documents.filter { it.isFavorite }
             2 -> documents.take(6)
@@ -172,10 +189,15 @@ fun DocumentsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack, modifier = Modifier.pressScale().testTag("documents_back_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to editor", tint = onDesk)
-                    }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    val logo = remember { context.packageManager.getApplicationIcon(context.packageName) }
+                    coil.compose.AsyncImage(
+                        model = logo,
+                        contentDescription = "LNTyping, kembali ke editor",
+                        modifier = Modifier.padding(start = 8.dp).pressScale().size(44.dp)
+                            .clip(RoundedCornerShape(12.dp)).clickable(onClick = onBack)
+                            .testTag("documents_back_button"),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
                             text = "LNTyping",
@@ -206,6 +228,7 @@ fun DocumentsScreen(
                             Triple("Widget", Icons.Default.Widgets, onOpenWidgets),
                             Triple("Tema beranda", Icons.Default.Palette, { themes = true }),
                             Triple("Pengingat", Icons.Default.Notifications, { reminding = null to "" }),
+                            Triple("Backup & restore", Icons.Default.Save, { backup = true }),
                             Triple("Info aplikasi", Icons.Default.Info, { about = true }),
                         ).forEach { (label, icon, action) ->
                             androidx.compose.material3.DropdownMenuItem(
@@ -334,12 +357,11 @@ fun DocumentsScreen(
                 }
             } else {
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    val columns = if (maxWidth >= 680.dp) 2 else 1
+                    val columns = 1
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         items(shownFiles, key = { it.uri }, span = { GridItemSpan(maxLineSpan) }) { file ->
                             Box(Modifier.animateItem()) {
@@ -368,11 +390,12 @@ fun DocumentsScreen(
                                 onDesk = onDesk,
                                 onDeskMuted = onDeskMuted,
                                 accentColor = settings.accentColor,
-                                onClick = { onOpenDocument(doc) },
+                                onClick = { guard(doc) { com.example.data.NoteLock.unlock(doc.id); onOpenDocument(doc) } },
                                 onToggleFavorite = { onToggleFavorite(doc) },
-                                onShare = { onShareDocument(doc) },
+                                onShare = { guard(doc) { com.example.data.NoteLock.unlock(doc.id); onShareDocument(doc) } },
                                 onRename = { pendingRenameDoc = doc },
-                                onDelete = { pendingDeleteDoc = doc },
+                                onDelete = { guard(doc) { pendingDeleteDoc = doc } },
+                                onLock = { toggleLock(doc) },
                                 style = CardStyles.of(styles, doc.id),
                                 onStyle = { styling = doc },
                                 onSelect = { selected = doc },
@@ -403,9 +426,10 @@ fun DocumentsScreen(
                 Modifier.align(Alignment.BottomCenter),
                 listOf(
                     Triple("Kartu", Icons.Default.Palette, act { styling = doc }),
-                    Triple("Bagikan", Icons.Default.Share, act { onShareDocument(doc) }),
+                    Triple("Bagikan", Icons.Default.Share, act { guard(doc) { com.example.data.NoteLock.unlock(doc.id); onShareDocument(doc) } }),
                     Triple("Nama", Icons.Default.DriveFileRenameOutline, act { pendingRenameDoc = doc }),
-                    Triple("Hapus", Icons.Default.DeleteOutline, act { pendingDeleteDoc = doc }),
+                    Triple("Hapus", Icons.Default.DeleteOutline, act { guard(doc) { pendingDeleteDoc = doc } }),
+                    Triple(if (com.example.data.NoteLock.isLocked(context, doc.id)) "Lepas" else "Kunci", Icons.Default.Lock, act { toggleLock(doc) }),
                     Triple("Pengingat", Icons.Default.Notifications, act { reminding = doc.id to doc.title }),
                     Triple("Batal", Icons.Default.Close, act {}),
                 ),
@@ -415,6 +439,15 @@ fun DocumentsScreen(
 
     reminding?.let { (id, title) -> ReminderScreen(id, title) { reminding = null } }
     if (about) InfoDialog { about = false }
+    if (backup) AlertDialog(
+        onDismissRequest = { backup = false },
+        title = { Text("Backup & restore") },
+        text = { com.example.ui.components.BackupSection() },
+        confirmButton = { TextButton({ backup = false }) { Text("Tutup") } },
+    )
+    lockAsk?.let { (doc, create, then) ->
+        com.example.ui.components.LockDialog(doc.id, doc.title, create, { lockAsk = null }) { lockAsk = null; then() }
+    }
     if (themes) AlertDialog(
         onDismissRequest = { themes = false },
         title = { Text("Tema beranda") },
@@ -461,7 +494,7 @@ fun DocumentsScreen(
             text = { Text("Delete \"${doc.title}\"? ${stringResource(R.string.delete_document_message)}", style = MaterialTheme.typography.bodyMedium) },
             confirmButton = {
                 TextButton(
-                    onClick = { pendingDeleteDoc = null; onDeleteDocument(doc.id) },
+                    onClick = { pendingDeleteDoc = null; com.example.data.NoteLock.remove(context, doc.id); onDeleteDocument(doc.id) },
                     modifier = Modifier.testTag("confirm_delete_button"),
                 ) {
                     Text(stringResource(R.string.delete), color = DestructiveRed, fontWeight = FontWeight.SemiBold)
@@ -491,6 +524,7 @@ private fun DocumentCard(
     onStyle: () -> Unit,
     onSelect: () -> Unit,
     onRemind: () -> Unit,
+    onLock: () -> Unit,
 ) {
     val custom = CardStyles.textColor(style)
     val ink = custom ?: onDesk
@@ -498,11 +532,11 @@ private fun DocumentCard(
     val mark = custom ?: accentColor
     val brush = CardStyles.brush(style)
     var menu by remember { mutableStateOf(false) }
+    val locked = com.example.data.NoteLock.isLocked(androidx.compose.ui.platform.LocalContext.current, document.id)
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -511,15 +545,16 @@ private fun DocumentCard(
                 },
             )
             .testTag("document_card_${document.id}"),
-        shape = RoundedCornerShape(16.dp),
+        shape = androidx.compose.ui.graphics.RectangleShape,
         color = surfaceColor,
-        tonalElevation = if (isActive) 4.dp else 1.dp,
-        border = BorderStroke(
-            width = if (isActive) 1.3.dp else 0.7.dp,
-            color = if (isActive) accentColor else onDesk.copy(alpha = 0.12f),
-        ),
     ) {
-        Box(if (brush != null) Modifier.background(brush) else Modifier) {
+        val line = onDesk.copy(alpha = 0.16f)
+        Box(
+            (if (brush != null) Modifier.background(brush) else Modifier).drawWithContent {
+                drawContent()
+                drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), 2.dp.toPx())
+            },
+        ) {
             if (style.startsWith("i:")) {
                 coil.compose.AsyncImage(
                     model = java.io.File(style.drop(2)),
@@ -537,7 +572,7 @@ private fun DocumentCard(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -557,11 +592,11 @@ private fun DocumentCard(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     val stats = remember(document.content) { com.example.util.TextStats.compute(document.content) }
-                    Text(
+                    if (!locked) Text(
                         "${stats.words} words · ${stats.characters} chars",
                         style = MaterialTheme.typography.labelSmall, color = muted, maxLines = 1,
                     )
-                    val snippet = com.example.util.RichTextHelper.toPlain(document.content).trim()
+                    val snippet = if (locked) "🔒 Catatan terkunci" else com.example.util.RichTextHelper.toPlain(document.content).trim()
                         .replace(Regex("\\s+"), " ").ifEmpty { "Blank sheet — tap to begin typing." }
                     Text(
                         snippet, fontFamily = CourierPrimeFontFamily, fontSize = 13.sp, color = ink.copy(alpha = 0.85f),
@@ -593,6 +628,7 @@ private fun DocumentCard(
                         item("Ganti nama", Icons.Default.DriveFileRenameOutline, onRename)
                         item("Hapus", Icons.Default.DeleteOutline, onDelete)
                         item("Pengingat", Icons.Default.Notifications, onRemind)
+                        item(if (locked) "Hapus kunci" else "Kunci catatan", Icons.Default.Lock, onLock)
                     }
                 }
             }
@@ -616,7 +652,6 @@ private fun RecentFileRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
                 .background(surfaceColor)
                 .combinedClickable(onClick = onOpen, onLongClick = { menu = true })
                 .padding(14.dp),

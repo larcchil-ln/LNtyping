@@ -190,6 +190,15 @@ class MainActivity : ComponentActivity() {
                 DocumentExporter.printDocument(context, currentDocTitle, com.example.util.RichTextHelper.toPlain(uiState.textFieldValue.text), settings)
             }
 
+            LaunchedEffect(uiState.screen) {
+                if (uiState.screen == AppScreen.DOCUMENTS) com.example.data.NoteLock.relockAll()
+            }
+            fun ifOpen(action: () -> Unit) {
+                val id = uiState.activeDocument?.id
+                if (id != null && com.example.data.NoteLock.needsUnlock(context, id)) viewModel.notifyMessage("Buka kunci catatan dulu")
+                else action()
+            }
+
             LNtypingTheme(
                 darkTheme = settings.isDarkAppearance,
                 accentColor = settings.accentColor,
@@ -212,7 +221,15 @@ class MainActivity : ComponentActivity() {
                             },
                             label = "screen_transition",
                         ) { screen ->
-                            when (screen) {
+                            // One gate for every way into a note: list, widget, back navigation, share.
+                            val gated = when (screen) {
+                                AppScreen.EDITOR -> uiState.activeDocument
+                                AppScreen.SHARE_STUDIO -> uiState.shareTargetDocument ?: uiState.activeDocument
+                                else -> null
+                            }
+                            if (gated != null && com.example.data.NoteLock.needsUnlock(context, gated.id)) {
+                                com.example.ui.components.LockGate(gated.id, gated.title) { viewModel.navigateTo(AppScreen.DOCUMENTS) }
+                            } else when (screen) {
                                 AppScreen.WELCOME -> {
                                     WelcomeScreen(
                                         settings = settings,
@@ -336,12 +353,12 @@ class MainActivity : ComponentActivity() {
                             onTestSound = { viewModel.soundEngine.playReturnBell() },
                             onOpenShareStudio = { viewModel.openShareStudio() },
                             onOpenWidgetStudio = { viewModel.navigateTo(AppScreen.WIDGET_STUDIO) },
-                            onExportTxt = { exportTxtLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "txt")) },
-                            onExportMarkdown = { exportMdLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "md")) },
-                            onExportPdf = { exportPdfLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "pdf")) },
+                            onExportTxt = { ifOpen { exportTxtLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "txt")) } },
+                            onExportMarkdown = { ifOpen { exportMdLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "md")) } },
+                            onExportPdf = { ifOpen { exportPdfLauncher.launch(DocumentExporter.sanitizeFilename(currentDocTitle, "pdf")) } },
                             onImportTxt = { importTxtLauncher.launch(arrayOf("*/*")) },
-                            onCopyDocument = { copyFullDocument() },
-                            onPrintDocument = { triggerPrint() },
+                            onCopyDocument = { ifOpen { copyFullDocument() } },
+                            onPrintDocument = { ifOpen { triggerPrint() } },
                         )
                     }
 
@@ -355,6 +372,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private var leftAt = 0L
+
+    override fun onStop() {
+        super.onStop()
+        leftAt = android.os.SystemClock.elapsedRealtime()
+    }
+
+    // Locked notes close again after a minute away; short trips to a file picker do not count.
+    override fun onStart() {
+        super.onStart()
+        if (leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt > 60_000) com.example.data.NoteLock.relockAll()
     }
 
     override fun onNewIntent(intent: Intent) {

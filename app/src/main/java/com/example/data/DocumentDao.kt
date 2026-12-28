@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DocumentDao {
+    @Query("DELETE FROM documents")
+    suspend fun deleteAll()
+
     @Query("SELECT * FROM documents ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<DocumentEntity>>
 
@@ -57,6 +60,9 @@ interface DocumentDao {
 
 @Dao
 interface QuoteDao {
+    @Query("DELETE FROM quotes")
+    suspend fun deleteAll()
+
     @Query("SELECT * FROM quotes ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<QuoteEntity>>
 
