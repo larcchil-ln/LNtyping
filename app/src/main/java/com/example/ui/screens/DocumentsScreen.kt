@@ -73,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -136,6 +137,14 @@ fun DocumentsScreen(
     }
     var styles by remember { mutableStateOf(CardStyles.load(context)) }
     var styling by remember { mutableStateOf<DocumentEntity?>(null) }
+    var sort by remember { mutableIntStateOf(homePrefs.getInt("sort", 0)) }
+    var view by remember { mutableIntStateOf(homePrefs.getInt("view", 1)) }
+    var glass by remember { mutableStateOf(homePrefs.getBoolean("glass", false)) }
+    fun changeGlass(on: Boolean) { glass = on; homePrefs.edit().putBoolean("glass", on).apply() }
+    var options by remember { mutableStateOf(false) }
+    var colorFilter by remember { mutableStateOf<Int?>(null) }
+    var stripes by remember { mutableStateOf(Stripes.load(context)) }
+    var striping by remember { mutableStateOf<DocumentEntity?>(null) }
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites, 2=Recent
     var pendingDeleteDoc by remember { mutableStateOf<DocumentEntity?>(null) }
     var pendingRenameDoc by remember { mutableStateOf<DocumentEntity?>(null) }
@@ -160,6 +169,17 @@ fun DocumentsScreen(
             2 -> documents.take(6)
             else -> documents
         }
+    }.filter { colorFilter == null || stripes[it.id] == colorFilter }.let { list ->
+        when (sort) {
+            1 -> list.sortedByDescending { it.createdAt }
+            2 -> list.sortedBy { it.title.lowercase() }
+            3 -> list.sortedBy { doc -> stripes[doc.id]?.let { Stripes.presets.indexOf(it).takeIf { i -> i >= 0 } ?: 98 } ?: 99 }
+            4 -> {
+                val times = com.example.data.Reminders.all(context).associate { it.id to it.at }
+                list.sortedBy { times[it.id] ?: Long.MAX_VALUE }
+            }
+            else -> list.sortedByDescending { it.updatedAt }
+        }
     }
 
     val theme = HOME_THEMES[themeIndex.coerceIn(HOME_THEMES.indices)]
@@ -172,6 +192,7 @@ fun DocumentsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(deskColor)
+            .then(if (glass) Modifier.glassBackdrop(settings.accentColor) else Modifier)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         Column(
@@ -298,6 +319,13 @@ fun DocumentsScreen(
                 }
             }
 
+            TextButton(onClick = { options = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Urutkan berdasarkan ${SORT_NAMES[sort]}" + (if (colorFilter != null) " · filter warna" else "") + " ▼",
+                    color = onDesk, fontWeight = FontWeight.Bold,
+                )
+            }
+
             if (filteredDocs.isEmpty() && shownFiles.isEmpty()) {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
@@ -357,7 +385,7 @@ fun DocumentsScreen(
                 }
             } else {
                 BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    val columns = 1
+                    val columns = when (view) { 2 -> 3; 3 -> 2; else -> 1 }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp),
@@ -383,8 +411,12 @@ fun DocumentsScreen(
                             }
                         }
                         items(filteredDocs, key = { it.id }) { doc ->
-                            Box(Modifier.animateItem()) { DocumentCard(
+                            Box(Modifier.animateItem().then(if (glass) Modifier.padding(horizontal = 8.dp, vertical = 4.dp) else Modifier)) { DocumentCard(
                                 document = doc,
+                                view = view,
+                                glass = glass,
+                                stripe = stripes[doc.id]?.let { Color(it) } ?: settings.accentColor,
+                                onStripe = { striping = doc },
                                 isActive = doc.id == activeDocumentId,
                                 surfaceColor = surfaceColor,
                                 onDesk = onDesk,
@@ -405,6 +437,17 @@ fun DocumentsScreen(
                     }
                 }
             }
+        }
+
+        if (options) ListOptionsSheet(
+            sort, view, colorFilter, stripes.values,
+            onSort = { sort = it; homePrefs.edit().putInt("sort", it).apply() },
+            onView = { view = it; homePrefs.edit().putInt("view", it).apply() },
+            onFilter = { colorFilter = it },
+            onDismiss = { options = false },
+        )
+        striping?.let { doc ->
+            StripeDialog(stripes[doc.id], { stripes = Stripes.save(context, doc.id, it); striping = null }, { striping = null })
         }
 
         if (selected == null) FloatingActionButton(
@@ -453,6 +496,10 @@ fun DocumentsScreen(
         title = { Text("Tema beranda") },
         text = {
             Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Efek kaca (glass blur)", Modifier.weight(1f))
+                    androidx.compose.material3.Switch(glass, { changeGlass(it) })
+                }
                 HOME_THEMES.forEachIndexed { i, t ->
                     TextButton(
                         onClick = { themeIndex = i; homePrefs.edit().putInt("theme", i).apply(); themes = false },
@@ -468,6 +515,8 @@ fun DocumentsScreen(
         CardStyleSheet(
             current = CardStyles.of(styles, doc.id),
             accent = settings.accentColor,
+            glass = glass,
+            onGlass = { changeGlass(it) },
             onDismiss = { styling = null },
             onPick = { style, everyCard ->
                 styles = CardStyles.save(context, doc.id, style, everyCard)
@@ -525,6 +574,10 @@ private fun DocumentCard(
     onSelect: () -> Unit,
     onRemind: () -> Unit,
     onLock: () -> Unit,
+    view: Int,
+    glass: Boolean,
+    stripe: Color,
+    onStripe: () -> Unit,
 ) {
     val custom = CardStyles.textColor(style)
     val ink = custom ?: onDesk
@@ -545,13 +598,18 @@ private fun DocumentCard(
                 },
             )
             .testTag("document_card_${document.id}"),
-        shape = androidx.compose.ui.graphics.RectangleShape,
-        color = surfaceColor,
+        shape = if (glass) RoundedCornerShape(18.dp) else androidx.compose.ui.graphics.RectangleShape,
+        color = if (glass) surfaceColor.copy(alpha = 0.38f) else surfaceColor,
+        border = if (glass) BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)) else null,
     ) {
         val line = onDesk.copy(alpha = 0.16f)
         Box(
-            (if (brush != null) Modifier.background(brush) else Modifier).drawWithContent {
+            (if (brush != null) Modifier.background(brush, alpha = if (glass) 0.55f else 1f) else Modifier)
+                .then(if (glass) Modifier.background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.03f)))) else Modifier)
+                .drawWithContent {
                 drawContent()
+                drawRect(stripe, size = androidx.compose.ui.geometry.Size(7.dp.toPx(), size.height))
                 drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), 2.dp.toPx())
             },
         ) {
@@ -560,7 +618,7 @@ private fun DocumentCard(
                     model = java.io.File(style.drop(2)),
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
+                    modifier = Modifier.matchParentSize().then(if (glass) Modifier.blur(12.dp) else Modifier),
                 )
                 // Shade so the text stays readable on any picture, darkest where the text is.
                 Box(
@@ -572,7 +630,7 @@ private fun DocumentCard(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = if (view >= 2) 6.dp else 8.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -580,30 +638,32 @@ private fun DocumentCard(
                         if (isActive) Box(Modifier.size(7.dp).clip(CircleShape).background(mark))
                         Text(
                             document.title, style = MaterialTheme.typography.titleMedium, color = ink,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                     val made = remember(document.createdAt) {
                         java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.getDefault()).format(java.util.Date(document.createdAt))
                     }
-                    Text(
+                    if (view == 1) Text(
                         "$made · ${DateFormatter.formatModified(document.updatedAt)}",
                         style = MaterialTheme.typography.labelSmall, color = muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     val stats = remember(document.content) { com.example.util.TextStats.compute(document.content) }
-                    if (!locked) Text(
+                    if (!locked && view == 1) Text(
                         "${stats.words} words · ${stats.characters} chars",
                         style = MaterialTheme.typography.labelSmall, color = muted, maxLines = 1,
                     )
                     val snippet = if (locked) "🔒 Catatan terkunci" else com.example.util.RichTextHelper.toPlain(document.content).trim()
                         .replace(Regex("\\s+"), " ").ifEmpty { "Blank sheet — tap to begin typing." }
-                    Text(
+                    if (view != 0) Text(
                         snippet, fontFamily = CourierPrimeFontFamily, fontSize = 13.sp, color = ink.copy(alpha = 0.85f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        minLines = if (view >= 2) 4 else 1,
+                        maxLines = if (view >= 2) 4 else 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onToggleFavorite, modifier = Modifier.pressScale().size(40.dp)) {
+                if (view < 2) IconButton(onClick = onToggleFavorite, modifier = Modifier.pressScale().size(40.dp)) {
                     Icon(
                         imageVector = if (document.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = if (document.isFavorite) "Remove favorite" else "Favorite",
@@ -611,7 +671,7 @@ private fun DocumentCard(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                Box {
+                if (view < 2) Box {
                     IconButton(onClick = { menu = true }, modifier = Modifier.pressScale().size(40.dp)) {
                         Icon(Icons.Default.MoreVert, "Opsi ${document.title}", tint = muted, modifier = Modifier.size(20.dp))
                     }
@@ -624,6 +684,7 @@ private fun DocumentCard(
                                 onClick = { menu = false; action() },
                             )
                         item("Tampilan kartu", Icons.Default.Palette, onStyle)
+                        item("Warna garis", Icons.Default.Palette, onStripe)
                         item("Bagikan", Icons.Default.Share, onShare)
                         item("Ganti nama", Icons.Default.DriveFileRenameOutline, onRename)
                         item("Hapus", Icons.Default.DeleteOutline, onDelete)

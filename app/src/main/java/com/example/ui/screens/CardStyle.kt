@@ -98,6 +98,8 @@ object CardStyles {
 fun CardStyleSheet(
     current: String,
     accent: Color,
+    glass: Boolean,
+    onGlass: (Boolean) -> Unit,
     onDismiss: () -> Unit,
     onPick: (style: String, everyCard: Boolean) -> Unit,
 ) {
@@ -146,6 +148,10 @@ fun CardStyleSheet(
                 OutlinedButton(onClick = { onPick("", everyCard) }, shape = RoundedCornerShape(50), border = BorderStroke(1.dp, accent)) {
                     Text("Bawaan")
                 }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Efek kaca (glass blur)", Modifier.weight(1f))
+                Switch(glass, onGlass)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Terapkan ke semua kartu", Modifier.weight(1f))

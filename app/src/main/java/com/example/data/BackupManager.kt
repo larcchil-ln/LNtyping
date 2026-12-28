@@ -10,7 +10,7 @@ import java.util.zip.*
 
 /** Offline backup: one .zip with notes, quotes, settings, locks, reminders and images. */
 object BackupManager {
-    private val PREFS = listOf("home", "card_styles", "reminders", "note_locks")
+    private val PREFS = listOf("home", "card_styles", "reminders", "note_locks", "stripes")
     private val DIRS = listOf("attachments", "card_bg")
     private const val ROOT = "{FILES}"
 
