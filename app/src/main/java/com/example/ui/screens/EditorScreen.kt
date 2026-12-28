@@ -902,7 +902,7 @@ fun EditorScreen(
                                     contentAlignment = wordCountAlignment,
                                 ) {
                                     Text(
-                                        text = "${uiState.stats.words} W",
+                                        text = "${uiState.stats.words} W  ·  ${uiState.stats.characters} C",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = inkColor.copy(alpha = 0.30f),
                                         letterSpacing = 1.2.sp,

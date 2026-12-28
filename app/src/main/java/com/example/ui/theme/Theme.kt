@@ -68,6 +68,12 @@ fun LNtypingTheme(
         colorScheme = colorScheme,
         typography = AppTypography,
         shapes = AppShapes,
-        content = content,
+        content = {
+            // Inside MaterialTheme, which would otherwise set the plain ripple again.
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.foundation.LocalIndication provides com.example.ui.components.SmoothIndication,
+                content = content,
+            )
+        },
     )
 }

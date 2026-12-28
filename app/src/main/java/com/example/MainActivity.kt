@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenDocument(),
             ) { uri ->
                 if (uri != null) {
+                    com.example.data.RecentFiles.add(context, uri)
                     if (context.contentResolver.getType(uri) == "application/pdf") pdfUri = uri else importAsText(uri)
                 }
             }
@@ -205,7 +206,10 @@ class MainActivity : ComponentActivity() {
                     } else {
                         AnimatedContent(
                             targetState = uiState.screen,
-                            transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
+                            transitionSpec = {
+                                (fadeIn(tween(220)) + androidx.compose.animation.scaleIn(tween(220), initialScale = 0.97f)) togetherWith
+                                    fadeOut(tween(120))
+                            },
                             label = "screen_transition",
                         ) { screen ->
                             when (screen) {

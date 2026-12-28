@@ -6,6 +6,11 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import com.example.data.RecentFile
+import com.example.data.RecentFiles
+import com.example.ui.components.pressScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -108,6 +113,18 @@ fun DocumentsScreen(
     var pendingDeleteDoc by remember { mutableStateOf<DocumentEntity?>(null) }
     var pendingRenameDoc by remember { mutableStateOf<DocumentEntity?>(null) }
 
+    // Read again on return, so a file imported a moment ago shows up.
+    var recentFiles by remember { mutableStateOf(RecentFiles.load(context)) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) recentFiles = RecentFiles.load(context)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val shownFiles = if (filterTab == 2) recentFiles.filter { it.name.contains(searchQuery, ignoreCase = true) } else emptyList()
+
     val filteredDocs = remember(documents, filterTab) {
         when (filterTab) {
             1 -> documents.filter { it.isFavorite }
@@ -142,7 +159,7 @@ fun DocumentsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("documents_back_button")) {
+                    IconButton(onClick = onBack, modifier = Modifier.pressScale().testTag("documents_back_button")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to editor", tint = onDesk)
                     }
                     Spacer(modifier = Modifier.width(4.dp))
@@ -162,10 +179,10 @@ fun DocumentsScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onOpenWidgets, modifier = Modifier.testTag("documents_widgets_button")) {
+                    IconButton(onClick = onOpenWidgets, modifier = Modifier.pressScale().testTag("documents_widgets_button")) {
                         Icon(Icons.Default.Widgets, "Android Widgets", tint = onDeskMuted)
                     }
-                    TextButton(onClick = onImportTxt, modifier = Modifier.testTag("documents_import_button")) {
+                    TextButton(onClick = onImportTxt, modifier = Modifier.pressScale().testTag("documents_import_button")) {
                         Icon(Icons.Default.FileUpload, null, tint = settings.accentColor, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Import", style = MaterialTheme.typography.labelLarge, color = settings.accentColor)
@@ -211,6 +228,7 @@ fun DocumentsScreen(
                     FilterChip(
                         selected = filterTab == idx,
                         onClick = { filterTab = idx },
+                        modifier = Modifier.pressScale(),
                         label = { Text(label) },
                         leadingIcon = if (idx == 1) {
                             { Icon(Icons.Default.Star, null, modifier = Modifier.size(15.dp)) }
@@ -224,7 +242,7 @@ fun DocumentsScreen(
                 }
             }
 
-            if (filteredDocs.isEmpty()) {
+            if (filteredDocs.isEmpty() && shownFiles.isEmpty()) {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
                     contentAlignment = Alignment.Center,
@@ -290,8 +308,27 @@ fun DocumentsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        items(shownFiles, key = { it.uri }, span = { GridItemSpan(maxLineSpan) }) { file ->
+                            Box(Modifier.animateItem()) {
+                                RecentFileRow(
+                                    file, surfaceColor, onDesk, onDeskMuted, settings.accentColor,
+                                    onOpen = {
+                                        context.startActivity(
+                                            android.content.Intent(context, com.example.ViewerActivity::class.java)
+                                                .setAction(android.content.Intent.ACTION_VIEW)
+                                                .setDataAndType(android.net.Uri.parse(file.uri), file.mime)
+                                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                        )
+                                    },
+                                    onRemove = {
+                                        RecentFiles.remove(context, file.uri)
+                                        recentFiles = RecentFiles.load(context)
+                                    },
+                                )
+                            }
+                        }
                         items(filteredDocs, key = { it.id }) { doc ->
-                            DocumentCard(
+                            Box(Modifier.animateItem()) { DocumentCard(
                                 document = doc,
                                 isActive = doc.id == activeDocumentId,
                                 surfaceColor = surfaceColor,
@@ -305,7 +342,7 @@ fun DocumentsScreen(
                                 onDelete = { pendingDeleteDoc = doc },
                                 style = CardStyles.of(styles, doc.id),
                                 onStyle = { styling = doc },
-                            )
+                            ) }
                         }
                     }
                 }
@@ -320,6 +357,7 @@ fun DocumentsScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(20.dp)
+                .pressScale()
                 .testTag("fab_new_document"),
         ) {
             Icon(Icons.Default.Add, stringResource(R.string.create_new_document))
@@ -391,11 +429,18 @@ private fun DocumentCard(
     val mark = custom ?: accentColor
     val brush = CardStyles.brush(style)
     var menu by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    menu = true
+                },
+            )
             .testTag("document_card_${document.id}"),
         shape = RoundedCornerShape(16.dp),
         color = surfaceColor,
@@ -438,9 +483,14 @@ private fun DocumentCard(
                         java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.getDefault()).format(java.util.Date(document.createdAt))
                     }
                     Text(
-                        "$made · ${DateFormatter.formatModified(document.updatedAt)} · ${document.wordCount} words",
+                        "$made · ${DateFormatter.formatModified(document.updatedAt)}",
                         style = MaterialTheme.typography.labelSmall, color = muted,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    val stats = remember(document.content) { com.example.util.TextStats.compute(document.content) }
+                    Text(
+                        "${stats.words} words · ${stats.characters} chars",
+                        style = MaterialTheme.typography.labelSmall, color = muted, maxLines = 1,
                     )
                     val snippet = com.example.util.RichTextHelper.toPlain(document.content).trim()
                         .replace(Regex("\\s+"), " ").ifEmpty { "Blank sheet — tap to begin typing." }
@@ -449,7 +499,7 @@ private fun DocumentCard(
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onToggleFavorite, modifier = Modifier.pressScale().size(40.dp)) {
                     Icon(
                         imageVector = if (document.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = if (document.isFavorite) "Remove favorite" else "Favorite",
@@ -458,7 +508,7 @@ private fun DocumentCard(
                     )
                 }
                 Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.pressScale().size(40.dp)) {
                         Icon(Icons.Default.MoreVert, "Opsi ${document.title}", tint = muted, modifier = Modifier.size(20.dp))
                     }
                     androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
@@ -476,6 +526,47 @@ private fun DocumentCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun RecentFileRow(
+    file: RecentFile,
+    surfaceColor: Color,
+    onDesk: Color,
+    onDeskMuted: Color,
+    accentColor: Color,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(surfaceColor)
+                .combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                file.name.substringAfterLast('.', "file").uppercase().take(4),
+                style = MaterialTheme.typography.labelLarge, color = accentColor,
+                modifier = Modifier.width(48.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(file.name, style = MaterialTheme.typography.titleMedium, color = onDesk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(DateFormatter.formatModified(file.openedAt), style = MaterialTheme.typography.labelSmall, color = onDeskMuted)
+            }
+        }
+        androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Hapus dari Recent") },
+                onClick = { menu = false; onRemove() },
+            )
         }
     }
 }
