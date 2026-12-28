@@ -2,6 +2,9 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -104,9 +107,18 @@ fun DocumentsScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     // The library is the last stop: back leaves the app (after clearing a search first).
     BackHandler {
-        if (searchQuery.isNotEmpty()) onSearchQueryChange("")
+        if (selected != null) selected = null
+        else if (searching) { searching = false; onSearchQueryChange("") }
         else (context as? android.app.Activity)?.moveTaskToBack(true)
     }
+    var selected by remember { mutableStateOf<DocumentEntity?>(null) }
+    var searching by remember { mutableStateOf(searchQuery.isNotEmpty()) }
+    var gear by remember { mutableStateOf(false) }
+    var themes by remember { mutableStateOf(false) }
+    var about by remember { mutableStateOf(false) }
+    var reminding by remember { mutableStateOf<Pair<Long?, String>?>(null) }
+    val homePrefs = remember { context.getSharedPreferences("home", android.content.Context.MODE_PRIVATE) }
+    var themeIndex by remember { mutableIntStateOf(homePrefs.getInt("theme", 0)) }
     var styles by remember { mutableStateOf(CardStyles.load(context)) }
     var styling by remember { mutableStateOf<DocumentEntity?>(null) }
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites, 2=Recent
@@ -133,9 +145,10 @@ fun DocumentsScreen(
         }
     }
 
-    val deskColor = settings.backgroundColor
-    val surfaceColor = if (settings.isDarkAppearance) Color(0xFF1C1A17) else Color(0xFFF6F2EA)
-    val onDesk = if (settings.isDarkAppearance) Color(0xFFF1EBDD) else Color(0xFF231F1A)
+    val theme = HOME_THEMES[themeIndex.coerceIn(HOME_THEMES.indices)]
+    val deskColor = if (themeIndex > 0) theme.desk else settings.backgroundColor
+    val surfaceColor = if (themeIndex > 0) theme.card else if (settings.isDarkAppearance) Color(0xFF1C1A17) else Color(0xFFF6F2EA)
+    val onDesk = if (themeIndex > 0) theme.ink else if (settings.isDarkAppearance) Color(0xFFF1EBDD) else Color(0xFF231F1A)
     val onDeskMuted = onDesk.copy(alpha = 0.60f)
 
     Box(
@@ -165,7 +178,7 @@ fun DocumentsScreen(
                     Spacer(modifier = Modifier.width(4.dp))
                     Column {
                         Text(
-                            text = stringResource(R.string.documents),
+                            text = "LNTyping",
                             fontFamily = PlayfairDisplayFontFamily,
                             fontSize = 26.sp,
                             color = onDesk,
@@ -178,20 +191,34 @@ fun DocumentsScreen(
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onOpenWidgets, modifier = Modifier.pressScale().testTag("documents_widgets_button")) {
-                        Icon(Icons.Default.Widgets, "Android Widgets", tint = onDeskMuted)
-                    }
-                    TextButton(onClick = onImportTxt, modifier = Modifier.pressScale().testTag("documents_import_button")) {
-                        Icon(Icons.Default.FileUpload, null, tint = settings.accentColor, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Import", style = MaterialTheme.typography.labelLarge, color = settings.accentColor)
+                Box {
+                    androidx.compose.material3.FilledTonalIconButton(
+                        onClick = { gear = true },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = settings.accentColor.copy(alpha = 0.18f), contentColor = settings.accentColor,
+                        ),
+                        modifier = Modifier.padding(end = 8.dp).pressScale().size(44.dp),
+                    ) { Icon(Icons.Default.Settings, "Pengaturan") }
+                    androidx.compose.material3.DropdownMenu(gear, { gear = false }) {
+                        listOf(
+                            Triple("Import", Icons.Default.FileUpload, onImportTxt),
+                            Triple("Widget", Icons.Default.Widgets, onOpenWidgets),
+                            Triple("Tema beranda", Icons.Default.Palette, { themes = true }),
+                            Triple("Pengingat", Icons.Default.Notifications, { reminding = null to "" }),
+                            Triple("Info aplikasi", Icons.Default.Info, { about = true }),
+                        ).forEach { (label, icon, action) ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(label) }, leadingIcon = { Icon(icon, null) },
+                                onClick = { gear = false; action() },
+                            )
+                        }
                     }
                 }
             }
 
             // Search bar
-            OutlinedTextField(
+            if (searching) OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
                 singleLine = true,
@@ -239,6 +266,12 @@ fun DocumentsScreen(
                             selectedLeadingIconColor = settings.accentColor,
                         ),
                     )
+                }
+                androidx.compose.material3.FilledTonalIconButton(
+                    onClick = { searching = !searching; if (!searching) onSearchQueryChange("") },
+                    modifier = Modifier.pressScale().size(44.dp),
+                ) {
+                    Icon(if (searching) Icons.Default.Close else Icons.Default.Search, "Cari dokumen", Modifier.size(26.dp))
                 }
             }
 
@@ -342,6 +375,8 @@ fun DocumentsScreen(
                                 onDelete = { pendingDeleteDoc = doc },
                                 style = CardStyles.of(styles, doc.id),
                                 onStyle = { styling = doc },
+                                onSelect = { selected = doc },
+                                onRemind = { reminding = doc.id to doc.title },
                             ) }
                         }
                     }
@@ -349,7 +384,7 @@ fun DocumentsScreen(
             }
         }
 
-        FloatingActionButton(
+        if (selected == null) FloatingActionButton(
             onClick = onCreateNew,
             containerColor = settings.accentColor,
             contentColor = Color(0xFF19150F),
@@ -362,7 +397,39 @@ fun DocumentsScreen(
         ) {
             Icon(Icons.Default.Add, stringResource(R.string.create_new_document))
         }
+        selected?.let { doc ->
+            fun act(action: () -> Unit): () -> Unit = { selected = null; action() }
+            SelectionBar(
+                Modifier.align(Alignment.BottomCenter),
+                listOf(
+                    Triple("Kartu", Icons.Default.Palette, act { styling = doc }),
+                    Triple("Bagikan", Icons.Default.Share, act { onShareDocument(doc) }),
+                    Triple("Nama", Icons.Default.DriveFileRenameOutline, act { pendingRenameDoc = doc }),
+                    Triple("Hapus", Icons.Default.DeleteOutline, act { pendingDeleteDoc = doc }),
+                    Triple("Pengingat", Icons.Default.Notifications, act { reminding = doc.id to doc.title }),
+                    Triple("Batal", Icons.Default.Close, act {}),
+                ),
+            )
+        }
     }
+
+    reminding?.let { (id, title) -> ReminderScreen(id, title) { reminding = null } }
+    if (about) InfoDialog { about = false }
+    if (themes) AlertDialog(
+        onDismissRequest = { themes = false },
+        title = { Text("Tema beranda") },
+        text = {
+            Column {
+                HOME_THEMES.forEachIndexed { i, t ->
+                    TextButton(
+                        onClick = { themeIndex = i; homePrefs.edit().putInt("theme", i).apply(); themes = false },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text((if (i == themeIndex) "✓ " else "") + t.name) }
+                }
+            }
+        },
+        confirmButton = {},
+    )
 
     styling?.let { doc ->
         CardStyleSheet(
@@ -422,6 +489,8 @@ private fun DocumentCard(
     onDelete: () -> Unit,
     style: String,
     onStyle: () -> Unit,
+    onSelect: () -> Unit,
+    onRemind: () -> Unit,
 ) {
     val custom = CardStyles.textColor(style)
     val ink = custom ?: onDesk
@@ -438,7 +507,7 @@ private fun DocumentCard(
                 onClick = onClick,
                 onLongClick = {
                     haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                    menu = true
+                    onSelect()
                 },
             )
             .testTag("document_card_${document.id}"),
@@ -523,6 +592,7 @@ private fun DocumentCard(
                         item("Bagikan", Icons.Default.Share, onShare)
                         item("Ganti nama", Icons.Default.DriveFileRenameOutline, onRename)
                         item("Hapus", Icons.Default.DeleteOutline, onDelete)
+                        item("Pengingat", Icons.Default.Notifications, onRemind)
                     }
                 }
             }
