@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.*
@@ -62,10 +63,17 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.File
 import java.io.OutputStream
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.conflate
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 
 private val Paper = Color(0xFFFBF8F1)
 private val Ink = Color(0xFF2B241C)
@@ -73,12 +81,53 @@ private val Brass = Color(0xFFC9A362)
 private val Gap = Color(0xFF141414)
 private val Panel = Color(0xFF3A3530)
 
-/** A pen or highlighter line; points are fractions of the page. */
-private data class Mark(val page: Int, val marker: Boolean, val points: List<Offset>)
-private enum class Tool { PEN, MARKER, ERASER }
+/** A line made with one tool; points are fractions of the page, [width] of the page width. */
+private data class Mark(val page: Int, val marker: Boolean, val points: List<Offset>, val color: Color, val width: Float)
+private enum class Tool(val label: String, val color: Color, val width: Float) {
+    PEN("Pena", Color(0xFF1F5FD0), 0.004f),
+    MARKER("Stabilo", Color(0xFFFFD400), 0.025f),
+    BOX("Kotak", Color(0xFFE53935), 0.004f),
+    CHECK("Centang", Color(0xFF2E9E44), 0.006f),
+    ERASER("Penghapus", Color.White, 0f),
+}
 
-private fun markColor(marker: Boolean) = if (marker) Color(0x66FFD400) else Color(0xFF1F5FD0)
-private fun markWidth(marker: Boolean) = if (marker) 0.025f else 0.004f
+private val Palette = listOf(
+    Color(0xFF111111), Color(0xFF1F5FD0), Color(0xFFE53935), Color(0xFF2E9E44),
+    Color(0xFFFFD400), Color(0xFFFF7A00), Color(0xFF8E44AD),
+)
+
+private fun DrawScope.drawMark(mark: Mark) {
+    if (mark.points.isEmpty()) return
+    val path = Path()
+    path.moveTo(mark.points[0].x * size.width, mark.points[0].y * size.height)
+    mark.points.forEach { path.lineTo(it.x * size.width, it.y * size.height) }
+    drawPath(
+        path, if (mark.marker) mark.color.copy(alpha = 0.4f) else mark.color,
+        style = Stroke(mark.width * size.width, cap = StrokeCap.Round, join = StrokeJoin.Round),
+    )
+}
+
+/** Distance from [p] to the line from [a] to [b], so long box edges can be erased too. */
+private fun distance(p: Offset, a: Offset, b: Offset): Float {
+    val ab = b - a
+    val length = ab.x * ab.x + ab.y * ab.y
+    val t = if (length == 0f) 0f else (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / length).coerceIn(0f, 1f)
+    return (p - Offset(a.x + ab.x * t, a.y + ab.y * t)).getDistance()
+}
+
+/** A high resolution render; [area] is in pixels of a page that is [width] wide. */
+private class Sharp(val width: Int, val area: android.graphics.Rect, val bitmap: Bitmap) {
+    fun covers(wanted: Int, seen: android.graphics.Rect): Boolean {
+        if (width < wanted * 0.95f) return false
+        val k = width / wanted.toFloat()
+        return seen.left * k >= area.left - 2 && seen.top * k >= area.top - 2 &&
+            seen.right * k <= area.right + 2 && seen.bottom * k <= area.bottom + 2
+    }
+}
+
+/** Largest zoom render (about 28 MB). */
+private const val SHARP_PIXELS = 7_000_000L
+
 
 /**
  * Every page is rendered once before the document is shown: a screen-width JPEG on disk
@@ -86,7 +135,13 @@ private fun markWidth(marker: Boolean) = if (marker) 0.025f else 0.004f
  */
 private class Pages(private val context: Context, private val file: File, private val screen: Int, key: String) {
     private val renderer = PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
-    private var closed = false
+    @Volatile private var closed = false
+    /** Zooming has its own renderer, so it never queues behind page preparation. */
+    private val zoomRenderer = PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
+    private val zoomLock = Any()
+    private val zoomed = object : LruCache<Int, Sharp>((Runtime.getRuntime().maxMemory() / 5).toInt()) {
+        override fun sizeOf(key: Int, value: Sharp) = value.bitmap.byteCount
+    }
     val count = renderer.pageCount
     val ratios = mutableStateMapOf<Int, Float>()
     val previews = arrayOfNulls<Bitmap>(count)
@@ -153,24 +208,51 @@ private class Pages(private val context: Context, private val file: File, privat
 
     fun cached(index: Int): Bitmap? = cache.get("$index") ?: previews[index]
 
-    /** Draws only the part on screen, at exactly screen pixels, so any zoom stays sharp. */
-    @Synchronized
-    fun patch(index: Int, pageWidth: Int, area: android.graphics.Rect): Bitmap? = if (closed) null else runCatching {
-        renderer.openPage(index).use { page ->
-            val scale = pageWidth.toFloat() / page.width
-            val matrix = android.graphics.Matrix().apply {
-                setScale(scale, scale)
-                postTranslate(-area.left.toFloat(), -area.top.toFloat())
-            }
-            Bitmap.createBitmap(area.width(), area.height(), Bitmap.Config.ARGB_8888).also {
-                it.eraseColor(android.graphics.Color.WHITE)
-                page.render(it, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            }
-        }
-    }.getOrNull()
+    fun sharpOf(index: Int): Sharp? = zoomed.get(index)
 
-    @Synchronized
-    fun close() { if (!closed) { closed = true; renderer.close() } }
+    /**
+     * Renders at exactly the zoomed size. The whole page when it fits in memory, otherwise the
+     * visible part with a margin. Results are kept, so going back to a page is instantly sharp.
+     */
+    fun sharpen(index: Int, width: Int, seen: android.graphics.Rect): Sharp? {
+      synchronized(zoomLock) {
+        if (closed) return null
+        zoomed.get(index)?.takeIf { it.covers(width, seen) }?.let { return it }
+        return runCatching {
+            zoomRenderer.openPage(index).use { page ->
+                val scale = width.toFloat() / page.width
+                val whole = android.graphics.Rect(0, 0, width, (page.height * scale).toInt())
+                val area = if (width.toLong() * whole.height() <= SHARP_PIXELS) whole else {
+                    val wide = android.graphics.Rect(seen).apply {
+                        inset(-(seen.width() * 0.3f).toInt(), -(seen.height() * 0.3f).toInt())
+                        intersect(whole)
+                    }
+                    if (wide.width().toLong() * wide.height() <= SHARP_PIXELS) wide else seen
+                }
+                val matrix = android.graphics.Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate(-area.left.toFloat(), -area.top.toFloat())
+                }
+                val bitmap = Bitmap.createBitmap(area.width(), area.height(), Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(android.graphics.Color.WHITE)
+                page.render(bitmap, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                Sharp(width, area, bitmap)
+            }
+        }.onFailure { zoomed.evictAll() }.getOrNull()?.also { zoomed.put(index, it) }
+      }
+    }
+
+    fun close() {
+        synchronized(this) {
+            if (closed) return
+            closed = true
+            renderer.close()
+        }
+        synchronized(zoomLock) {
+            zoomed.evictAll()
+            zoomRenderer.close()
+        }
+    }
 }
 
 private data class Hit(val page: Int, val boxes: List<android.graphics.RectF>)
@@ -230,20 +312,21 @@ private fun PageImage(doc: Pages, index: Int) {
     var broken by remember(doc, index) { mutableStateOf(false) }
     var attempt by remember(doc, index) { mutableIntStateOf(0) }
     var view by remember { mutableStateOf<Pair<Int, android.graphics.Rect>?>(null) }
-    var sharp by remember(doc, index) { mutableStateOf<Pair<android.graphics.RectF, Bitmap>?>(null) }
+    var sharp by remember(doc, index) { mutableStateOf(doc.sharpOf(index)) }
     val screen = LocalContext.current.resources.displayMetrics.widthPixels
     LaunchedEffect(doc, index, attempt) {
         val next = withContext(Dispatchers.IO) { doc.load(index) }
         if (next != null) base = next
         broken = base == null
     }
-    LaunchedEffect(view) {
-        val (width, area) = view ?: return@LaunchedEffect
-        if (width <= screen * 1.02f) { sharp = null; return@LaunchedEffect }
-        delay(120) // wait until the fingers settle
-        val bitmap = withContext(Dispatchers.IO) { doc.patch(index, width, area) } ?: return@LaunchedEffect
-        val height = width / (doc.ratios[index] ?: 0.707f)
-        sharp = android.graphics.RectF(area.left / width.toFloat(), area.top / height, area.right / width.toFloat(), area.bottom / height) to bitmap
+    LaunchedEffect(doc, index) {
+        // conflate: keeps rendering the newest position while moving, instead of waiting for a full stop.
+        snapshotFlow { view }.conflate().collect {
+            delay(30)
+            val (width, area) = view ?: return@collect
+            if (width <= screen * 1.2f || sharp?.covers(width, area) == true) return@collect
+            withContext(Dispatchers.IO) { doc.sharpen(index, width, area) }?.let { sharp = it }
+        }
     }
     Box(Modifier.fillMaxSize().onGloballyPositioned {
         val origin = it.positionInWindow()
@@ -256,13 +339,14 @@ private fun PageImage(doc: Pages, index: Int) {
     }) {
         base?.let { Image(it.asImageBitmap(), "Halaman ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
         Canvas(Modifier.fillMaxSize()) {
-            sharp?.let { (r, bitmap) ->
-                drawImage(
-                    bitmap.asImageBitmap(),
-                    dstOffset = IntOffset((r.left * size.width).roundToInt(), (r.top * size.height).roundToInt()),
-                    dstSize = IntSize((r.width() * size.width).roundToInt(), (r.height() * size.height).roundToInt()),
-                )
-            }
+            val shown = sharp ?: return@Canvas
+            if ((view?.first ?: 0) <= screen * 1.2f) return@Canvas
+            val k = size.width / shown.width
+            drawImage(
+                shown.bitmap.asImageBitmap(),
+                dstOffset = IntOffset((shown.area.left * k).roundToInt(), (shown.area.top * k).roundToInt()),
+                dstSize = IntSize((shown.area.width() * k).roundToInt(), (shown.area.height() * k).roundToInt()),
+            )
         }
         if (broken) TextButton(onClick = { broken = false; attempt++ }, modifier = Modifier.align(Alignment.Center)) {
             Text("Halaman ${index + 1} gagal dimuat. Ketuk untuk coba lagi.", color = Ink)
@@ -321,12 +405,7 @@ private fun SoloPages(doc: Pages, start: Int, marks: List<Mark>, onClose: (Int) 
                     .requiredSize(fit * z, fit * z / ratio).background(Color.White)) {
                     PageImage(doc, index)
                     Canvas(Modifier.fillMaxSize()) {
-                        marks.filter { it.page == index }.forEach { mark ->
-                            val path = Path()
-                            path.moveTo(mark.points[0].x * size.width, mark.points[0].y * size.height)
-                            mark.points.forEach { path.lineTo(it.x * size.width, it.y * size.height) }
-                            drawPath(path, markColor(mark.marker), style = Stroke(markWidth(mark.marker) * size.width, cap = StrokeCap.Round))
-                        }
+                        marks.filter { it.page == index }.forEach { drawMark(it) }
                     }
                 }
             }
@@ -348,8 +427,8 @@ private fun SoloPages(doc: Pages, start: Int, marks: List<Mark>, onClose: (Int) 
 }
 
 /** Writes the marks on top of the original pages, so text stays vector sharp. */
-private fun export(context: Context, source: File, marks: List<Mark>, out: OutputStream) {
-    if (marks.isEmpty()) { source.inputStream().use { it.copyTo(out) }; return }
+private fun export(context: Context, source: File, marks: List<Mark>, out: OutputStream, only: Int? = null) {
+    if (marks.isEmpty() && only == null) { source.inputStream().use { it.copyTo(out) }; return }
     PDFBoxResourceLoader.init(context.applicationContext)
     PDDocument.load(source).use { doc ->
         marks.groupBy { it.page }.forEach { (index, list) ->
@@ -374,8 +453,8 @@ private fun export(context: Context, source: File, marks: List<Mark>, out: Outpu
                     stream.setGraphicsStateParameters(PDExtendedGraphicsState().apply {
                         strokingAlphaConstant = if (mark.marker) 0.4f else 1f
                     })
-                    if (mark.marker) stream.setStrokingColor(255, 212, 0) else stream.setStrokingColor(31, 95, 208)
-                    stream.setLineWidth(markWidth(mark.marker) * shown)
+                    mark.color.toArgb().let { c -> stream.setStrokingColor((c shr 16) and 255, (c shr 8) and 255, c and 255) }
+                    stream.setLineWidth(mark.width * shown)
                     map(mark.points.first()).let { stream.moveTo(it.first, it.second) }
                     mark.points.forEach { p -> map(p).let { stream.lineTo(it.first, it.second) } }
                     stream.stroke()
@@ -383,7 +462,13 @@ private fun export(context: Context, source: File, marks: List<Mark>, out: Outpu
                 }
             }
         }
-        doc.save(out)
+        if (only == null) doc.save(out) else PDDocument().use { single ->
+            val original = doc.getPage(only)
+            // Links point at other pages and would drag them into the new file.
+            original.annotations = original.annotations.filterNot { it is PDAnnotationLink }
+            single.importPage(original).resources = original.resources
+            single.save(out)
+        }
     }
 }
 
@@ -410,10 +495,12 @@ private fun IconAction(icon: ImageVector, label: String, tint: Color = Ink, onCl
 }
 
 @Composable
-fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
+fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val source = remember(uri) { File(context.cacheDir, "viewer.pdf") }
+    // One working copy per viewer: a file opened from outside must not overwrite one open in the app.
+    val source = remember(uri) { File.createTempFile("viewer", ".pdf", context.cacheDir) }
+    DisposableEffect(source) { onDispose { source.delete() } }
     val name = remember(uri) {
         runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -430,9 +517,8 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
         var handedOver = false
         try {
             withContext(Dispatchers.IO) {
-                source.delete()
                 context.contentResolver.openInputStream(uri)!!.use { i -> source.outputStream().use { i.copyTo(it) } }
-                val doc = Pages(context, source, screenWidth, "${name.hashCode()}_${source.length()}").also { opened = it }
+                val doc = Pages(context, source, (screenWidth * 3 / 2).coerceAtMost(2000), "hd_${name.hashCode()}_${source.length()}").also { opened = it }
                 doc.measure()
                 doc.load(0)
             }
@@ -469,6 +555,8 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var tool by remember { mutableStateOf(Tool.PEN) }
+    var colors by remember { mutableStateOf(Tool.values().associateWith { it.color }) }
+    var sizes by remember { mutableStateOf(Tool.values().associateWith { 1f }) }
     var marks by remember(uri) { mutableStateOf(listOf<Mark>()) }
     var undo by remember(uri) { mutableStateOf(listOf<List<Mark>>()) }
     var redo by remember(uri) { mutableStateOf(listOf<List<Mark>>()) }
@@ -501,19 +589,81 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
             toast(if (result.isSuccess) "Tersimpan" else "Gagal menyimpan")
         }
     }
-    fun withCopy(action: (File) -> Unit) = scope.launch {
+    fun withCopy(only: Int? = null, action: (File) -> Unit) = scope.launch {
         withContext(Dispatchers.IO) {
             runCatching {
-                val file = File(context.cacheDir, "shared_pdf/${name.replace('/', '_')}.pdf")
+                val suffix = if (only == null) "" else "_hal-${only + 1}"
+                val file = File(context.cacheDir, "shared_pdf/${name.replace('/', '_')}$suffix.pdf")
                 file.parentFile?.mkdirs()
-                file.outputStream().use { export(context, source, marks, it) }
+                file.outputStream().use { export(context, source, marks, it, only) }
                 file
             }
         }.onSuccess(action).onFailure { toast("Gagal menyiapkan file") }
     }
+    fun share(only: Int? = null) = withCopy(only) {
+        val link = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
+        val send = Intent(Intent.ACTION_SEND).setType("application/pdf")
+            .putExtra(Intent.EXTRA_STREAM, link).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri("", link)
+        context.startActivity(Intent.createChooser(send, "Bagikan PDF"))
+    }
+    var savingPage by remember(uri) { mutableIntStateOf(0) }
+    val pageSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { target ->
+        if (target != null) scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(target, "wt")!!.use { export(context, source, marks, it, savingPage) }
+                }
+            }
+            toast(if (result.isSuccess) "Halaman tersimpan" else "Gagal menyimpan")
+        }
+    }
+
+    suspend fun allText(): List<PageText>? = texts
+        ?: withContext(Dispatchers.IO) { runCatching { readText(context, source) }.getOrNull() }.also { texts = it }
+    fun go(number: Int) {
+        hit = number
+        val target = hits[number]
+        scope.launch {
+            val info = list.layoutInfo
+            val width = context.resources.displayMetrics.widthPixels * zoom
+            val box = target.boxes.firstOrNull()
+            if (horizontal || box == null) list.scrollToItem(target.page) else {
+                val height = width / (pages?.ratios?.get(target.page) ?: 0.707f)
+                list.scrollToItem(target.page, (box.centerY() * height - info.viewportSize.height / 2).toInt().coerceAtLeast(0))
+                pan.scrollTo((box.centerX() * width - info.viewportSize.width / (2 * zoom)).toInt().coerceAtLeast(0))
+            }
+        }
+    }
+
+    // Search inside the page sorter.
+    var sorterQuery by remember(uri) { mutableStateOf<String?>(null) }
+    var sorterHits by remember(uri) { mutableStateOf(listOf<Hit>()) }
+    var sorterFound by remember(uri) { mutableStateOf<String?>(null) }
+    LaunchedEffect(sorterQuery) {
+        val wanted = sorterQuery?.trim().orEmpty()
+        sorterFound = null
+        if (wanted.isEmpty()) return@LaunchedEffect
+        delay(300)
+        val all = allText()
+        sorterHits = if (all == null) emptyList() else withContext(Dispatchers.Default) { findHits(all, wanted) }
+        sorterFound = wanted
+    }
+
+    // Scroll buttons: visible while scrolling or touching, hidden after a short rest.
+    var touches by remember { mutableIntStateOf(0) }
+    var dragging by remember { mutableStateOf(false) }
+    var scrollTools by remember { mutableStateOf(true) }
+    var tapOnlyReveals by remember { mutableStateOf(false) }
+    val moving = list.isScrollInProgress || pan.isScrollInProgress
+    LaunchedEffect(touches, moving, dragging) {
+        scrollTools = true
+        if (!moving && !dragging) { delay(2500); scrollTools = false }
+    }
     fun close() {
         when {
             solo != null -> solo = null
+            sorter && sorterQuery != null -> sorterQuery = null
             sorter -> sorter = false
             query != null -> { query = null; hits = emptyList(); searched = "" }
             marks != saved -> confirmClose = true
@@ -545,27 +695,12 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
                 IconAction(Icons.Default.ArrowBack, "Kembali") { close() }
                 val q = query
                 if (q != null) {
-                    fun go(number: Int) {
-                        hit = number
-                        val target = hits[number]
-                        scope.launch {
-                            val info = list.layoutInfo
-                            val width = context.resources.displayMetrics.widthPixels * zoom
-                            val box = target.boxes.firstOrNull()
-                            if (horizontal || box == null) list.scrollToItem(target.page) else {
-                                val height = width / (doc?.ratios?.get(target.page) ?: 0.707f)
-                                list.scrollToItem(target.page, (box.centerY() * height - info.viewportSize.height / 2).toInt().coerceAtLeast(0))
-                                pan.scrollTo((box.centerX() * width - info.viewportSize.width / (2 * zoom)).toInt().coerceAtLeast(0))
-                            }
-                        }
-                    }
                     fun search() {
                         if (q.isBlank() || searching) return
                         if (q == searched && hits.isNotEmpty()) { go((hit + 1) % hits.size); return }
                         searching = true
                         scope.launch {
-                            val all = texts ?: withContext(Dispatchers.IO) { runCatching { readText(context, source) }.getOrNull() }
-                                .also { texts = it }
+                            val all = allText()
                             hits = if (all == null) emptyList() else findHits(all, q.trim())
                             searched = q
                             searching = false
@@ -620,17 +755,8 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
                         item("Layar penuh") { solo = current }
                         item("Simpan sebagai file") { saver.launch("$name.pdf") }
                         item("Cetak") { withCopy { printFile(context, it, name) } }
-                        item("Edit teks") { onEditText() }
                         HorizontalDivider(color = Color.Gray)
-                        item("Bagikan") {
-                            withCopy {
-                                val link = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
-                                val send = Intent(Intent.ACTION_SEND).setType("application/pdf")
-                                    .putExtra(Intent.EXTRA_STREAM, link).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                send.clipData = ClipData.newRawUri("", link)
-                                context.startActivity(Intent.createChooser(send, "Bagikan PDF"))
-                            }
-                        }
+                        item("Bagikan") { share() }
                     }
                     DropdownMenu(viewMenu, { viewMenu = false }, Modifier.background(Panel)) {
                         Text("Arah gulir", Modifier.padding(horizontal = 16.dp), color = Color.White)
@@ -666,6 +792,8 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
                 Modifier.weight(1f).fillMaxWidth().background(Gap).pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        tapOnlyReveals = !scrollTools
+                        touches++
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (event.changes.count { it.pressed } >= 2) {
@@ -709,12 +837,32 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
                         }
                         var live by remember { mutableStateOf(listOf<Offset>()) }
                         Canvas(
-                            Modifier.fillMaxSize().pointerInput(editing, tool, index) {
-                                if (!editing) detectTapGestures(onTap = { solo = index }) else awaitEachGesture {
+                            Modifier.fillMaxSize().pointerInput(editing, tool, index, colors, sizes) {
+                                val kind = tool
+                                val color = colors.getValue(kind)
+                                val factor = sizes.getValue(kind)
+                                val stroke = kind.width * factor
+                                if (!editing) detectTapGestures(onTap = { if (!tapOnlyReveals) solo = index }) else awaitEachGesture {
                                     fun norm(p: Offset) = Offset(p.x / size.width, p.y / size.height)
+                                    /** The points of the shape being made, from where the finger started and is now. */
+                                    fun shape(line: List<Offset>, start: Offset, now: Offset): List<Offset> = when (kind) {
+                                        Tool.BOX -> listOf(start, Offset(now.x, start.y), now, Offset(start.x, now.y), start)
+                                        Tool.CHECK -> {
+                                            val r = 0.022f * factor
+                                            val tall = size.width.toFloat() / size.height
+                                            listOf(
+                                                Offset(now.x - r, now.y),
+                                                Offset(now.x - r * 0.3f, now.y + r * 0.7f * tall),
+                                                Offset(now.x + r, now.y - r * 0.8f * tall),
+                                            )
+                                        }
+                                        else -> line
+                                    }
                                     val down = awaitFirstDown()
                                     down.consume()
-                                    var line = listOf(norm(down.position))
+                                    val start = norm(down.position)
+                                    var line = listOf(start)
+                                    var now = down.position
                                     var pinched = false
                                     val before = marks
                                     var erased = before
@@ -723,34 +871,32 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
                                         if (event.changes.count { it.pressed } > 1) pinched = true
                                         val finger = event.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!pinched) {
-                                            line = line + norm(finger.position)
-                                            if (tool == Tool.ERASER) {
+                                            now = finger.position
+                                            line = line + norm(now)
+                                            if (kind == Tool.ERASER) {
+                                                val reach = 18.dp.toPx() * factor
+                                                fun px(p: Offset) = Offset(p.x * size.width, p.y * size.height)
                                                 erased = erased.filterNot { m ->
-                                                    m.page == index && m.points.any {
-                                                        Offset(it.x * size.width - finger.position.x, it.y * size.height - finger.position.y)
-                                                            .getDistance() < 18.dp.toPx()
+                                                    m.page == index && (0 until m.points.size).any { i ->
+                                                        distance(now, px(m.points[i]), px(m.points[(i + 1).coerceAtMost(m.points.lastIndex)])) < reach
                                                     }
                                                 }
                                                 marks = erased
-                                            } else live = line
+                                            } else live = shape(line, start, norm(now))
                                             finger.consume()
                                         }
                                     } while (event.changes.any { it.pressed })
                                     live = emptyList()
-                                    if (tool == Tool.ERASER) { marks = before; change(erased) }
-                                    else if (!pinched) change(before + Mark(index, tool == Tool.MARKER, line))
+                                    val tooSmall = kind == Tool.BOX && (now - down.position).getDistance() < 8.dp.toPx()
+                                    if (kind == Tool.ERASER) { marks = before; change(erased) }
+                                    else if (!pinched && !tooSmall) {
+                                        change(before + Mark(index, kind == Tool.MARKER, shape(line, start, norm(now)), color, stroke))
+                                    }
                                 }
                             },
                         ) {
-                            fun draw(points: List<Offset>, marker: Boolean) {
-                                if (points.isEmpty()) return
-                                val path = Path()
-                                path.moveTo(points[0].x * size.width, points[0].y * size.height)
-                                points.forEach { path.lineTo(it.x * size.width, it.y * size.height) }
-                                drawPath(path, markColor(marker), style = Stroke(markWidth(marker) * size.width, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                            }
-                            marks.filter { it.page == index }.forEach { draw(it.points, it.marker) }
-                            draw(live, tool == Tool.MARKER)
+                            marks.filter { it.page == index }.forEach { drawMark(it) }
+                            drawMark(Mark(index, tool == Tool.MARKER, live, colors.getValue(tool), tool.width * sizes.getValue(tool)))
                         }
                         Text("${index + 1}/${doc.count}", Modifier.align(Alignment.BottomEnd).padding(12.dp), color = Color.Gray)
                     }
@@ -775,40 +921,213 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
                     }
                 }
 
+                val visible = scrollTools && doc.count > 1 && !editing
+                // Round button: rolls back to the first page by itself.
+                androidx.compose.animation.AnimatedVisibility(
+                    visible && (current > 0 || list.firstVisibleItemScrollOffset > 0),
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp), fadeIn(), fadeOut(),
+                ) {
+                    Box(
+                        Modifier.size(52.dp).shadow(6.dp, RoundedCornerShape(50))
+                            .background(Panel, RoundedCornerShape(50))
+                            .clickable { touches++; scope.launch { list.animateScrollToItem(0) } },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Default.VerticalAlignTop, "Ke atas", tint = Color.White) }
+                }
+                // Side handle: drag to scroll quickly, tap an arrow for one page.
+                if (!horizontal) {
+                    val density = LocalDensity.current
+                    val widthPx = with(density) { pageWidth.toPx() }
+                    val viewPx = with(density) { maxHeight.toPx() }
+                    val gapPx = with(density) { 10.dp.toPx() }
+                    fun heightOf(i: Int) = widthPx / (doc.ratios[i] ?: 0.707f) + gapPx
+                    val here = current.coerceIn(0, doc.count - 1)
+                    val position = here + list.firstVisibleItemScrollOffset / heightOf(here)
+                    val last = (doc.count - viewPx / heightOf(here)).coerceAtLeast(0.01f)
+                    val handle = 76.dp
+                    val track = (maxHeight - handle - 16.dp).coerceAtLeast(1.dp)
+                    val trackPx = with(density) { track.toPx() }
+                    val fraction = if (!list.canScrollForward) 1f else (position / last).coerceIn(0f, 1f)
+                    var drag by remember { mutableFloatStateOf(0f) }
+                    val latest by rememberUpdatedState(fraction)
+                    val step by rememberUpdatedState<(Float) -> Unit> { delta ->
+                        drag = (drag + delta / trackPx).coerceIn(0f, 1f)
+                        val at = drag * last
+                        val index = at.toInt().coerceIn(0, doc.count - 1)
+                        scope.launch { list.scrollToItem(index, ((at - index) * heightOf(index)).toInt()) }
+                    }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible,
+                        Modifier.align(Alignment.TopEnd).offset {
+                            IntOffset(0, (8.dp.toPx() + fraction * trackPx).roundToInt())
+                        }.padding(end = 6.dp),
+                        fadeIn(), fadeOut(),
+                    ) {
+                        Column(
+                            Modifier.size(36.dp, handle).shadow(6.dp, RoundedCornerShape(50))
+                                .background(Panel, RoundedCornerShape(50))
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { dragging = true; drag = latest },
+                                        onDragEnd = { dragging = false },
+                                        onDragCancel = { dragging = false },
+                                    ) { change, amount -> change.consume(); step(amount) }
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            listOf(-1 to Icons.Default.KeyboardArrowUp, 1 to Icons.Default.KeyboardArrowDown).forEach { (way, icon) ->
+                                Box(
+                                    Modifier.weight(1f).fillMaxWidth().clickable {
+                                        touches++
+                                        val target = (list.firstVisibleItemIndex + way).coerceIn(0, doc.count - 1)
+                                        scope.launch { list.animateScrollToItem(target) }
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(icon, if (way < 0) "Halaman sebelumnya" else "Halaman berikutnya", tint = Color.White) }
+                            }
+                        }
+                    }
+                }
             }
 
-            if (editing) Row(Modifier.fillMaxWidth().background(Gap), horizontalArrangement = Arrangement.SpaceEvenly) {
-                fun tint(t: Tool) = if (tool == t) Brass else Color.White
-                IconAction(Icons.Default.Brush, "Pena", tint(Tool.PEN)) { tool = Tool.PEN }
-                IconAction(Icons.Default.BorderColor, "Stabilo", tint(Tool.MARKER)) { tool = Tool.MARKER }
-                IconAction(Icons.Default.AutoFixOff, "Penghapus", tint(Tool.ERASER)) { tool = Tool.ERASER }
-                IconAction(Icons.Default.Undo, "Urungkan", if (undo.isEmpty()) Color.Gray else Color.White) {
-                    undo.lastOrNull()?.let { redo = redo + listOf(marks); marks = it; undo = undo.dropLast(1) }
+            if (editing) Column(Modifier.fillMaxWidth().background(Gap)) {
+                if (tool != Tool.ERASER) Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    Palette.forEach { color ->
+                        val chosen = colors.getValue(tool) == color
+                        Box(
+                            Modifier.size(30.dp).background(color, RoundedCornerShape(50))
+                                .border(if (chosen) 3.dp else 1.dp, if (chosen) Color.White else Color.Gray, RoundedCornerShape(50))
+                                .clickable { colors = colors + (tool to color) },
+                        )
+                    }
                 }
-                IconAction(Icons.Default.Redo, "Ulangi", if (redo.isEmpty()) Color.Gray else Color.White) {
-                    redo.lastOrNull()?.let { undo = undo + listOf(marks); marks = it; redo = redo.dropLast(1) }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (tool == Tool.CHECK) "Ukuran" else "Tebal", color = Color.White)
+                    Slider(
+                        sizes.getValue(tool), { sizes = sizes + (tool to it) }, Modifier.weight(1f).padding(start = 12.dp),
+                        valueRange = 0.5f..3f,
+                        colors = SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    listOf(
+                        Tool.PEN to Icons.Default.Brush, Tool.MARKER to Icons.Default.BorderColor,
+                        Tool.BOX to Icons.Default.CropSquare, Tool.CHECK to Icons.Default.Check,
+                        Tool.ERASER to Icons.Default.AutoFixOff,
+                    ).forEach { (kind, icon) ->
+                        IconAction(icon, kind.label, if (tool == kind) Brass else Color.White) { tool = kind }
+                    }
+                    IconAction(Icons.Default.Undo, "Urungkan", if (undo.isEmpty()) Color.Gray else Color.White) {
+                        undo.lastOrNull()?.let { redo = redo + listOf(marks); marks = it; undo = undo.dropLast(1) }
+                    }
+                    IconAction(Icons.Default.Redo, "Ulangi", if (redo.isEmpty()) Color.Gray else Color.White) {
+                        redo.lastOrNull()?.let { undo = undo + listOf(marks); marks = it; redo = redo.dropLast(1) }
+                    }
                 }
             }
         }
 
-        if (sorter && doc != null) Column(Modifier.fillMaxSize().background(Color(0xFF181818)).systemBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${current + 1}/${doc.count}", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleLarge)
-                IconAction(Icons.Default.Close, "Tutup", Color.White) { sorter = false }
+        if (sorter && doc != null) Column(
+            Modifier.fillMaxSize().background(Color(0xFF181818))
+                .pointerInput(Unit) { detectTapGestures { } } // nothing reaches the pages underneath
+                .systemBarsPadding(),
+        ) {
+            val typed = sorterQuery
+            val found = typed != null && typed.isNotBlank() && sorterFound == typed.trim()
+            val shown = if (found) sorterHits.map { it.page }.distinct() else (0 until doc.count).toList()
+            fun leave() { sorter = false; sorterQuery = null }
+            Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (typed == null) {
+                    Text("${current + 1}", Modifier.padding(start = 16.dp), color = Color.White, style = MaterialTheme.typography.titleLarge)
+                    Text("/${doc.count}", Modifier.weight(1f), color = Color.Gray, style = MaterialTheme.typography.titleLarge)
+                    IconAction(Icons.Default.Search, "Cari halaman", Color.White) { sorterQuery = "" }
+                } else {
+                    val focus = remember { FocusRequester() }
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                    IconAction(Icons.Default.ArrowBack, "Kembali", Color.White) { sorterQuery = null }
+                    BasicTextField(
+                        typed, { sorterQuery = it }, Modifier.weight(1f).focusRequester(focus), singleLine = true,
+                        textStyle = MaterialTheme.typography.titleLarge.copy(color = Color.White),
+                        cursorBrush = SolidColor(Brass),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                        decorationBox = { field ->
+                            Box {
+                                if (typed.isEmpty()) Text("Cari kata atau nama", color = Color.Gray, style = MaterialTheme.typography.titleLarge)
+                                field()
+                            }
+                        },
+                    )
+                }
+                IconAction(Icons.Default.Close, "Tutup", Color.White) { leave() }
             }
-            LazyVerticalGrid(GridCells.Fixed(3), state = rememberLazyGridState((current - 3).coerceAtLeast(0)),
+            if (typed != null && typed.isNotBlank() && !found) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Brass)
+            if (found && shown.isEmpty()) Text(
+                if (texts?.all { it.text.isBlank() } != false) "PDF ini tidak punya teks yang bisa dicari (hasil scan/gambar)."
+                else "Tidak ditemukan",
+                Modifier.fillMaxWidth().padding(32.dp), color = Color.Gray,
+            )
+            val grid = rememberLazyGridState((current - 3).coerceAtLeast(0))
+            LaunchedEffect(sorterFound) { if (sorterFound != null) grid.scrollToItem(0) }
+            LazyVerticalGrid(
+                GridCells.Fixed(if (found) 2 else 3), Modifier.weight(1f), state = grid,
                 contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                items(doc.count) { index ->
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                items(shown, key = { it }) { index ->
                     val thumb by produceState(doc.previews[index], doc, index) {
                         if (value == null) value = withContext(Dispatchers.IO) { doc.load(index); doc.previews[index] }
                     }
-                    Column(Modifier.clickable { sorter = false; flash = index; scope.launch { list.scrollToItem(index) } },
-                        horizontalAlignment = Alignment.CenterHorizontally) {
+                    var more by remember { mutableStateOf(false) }
+                    fun openPage() {
+                        val wanted = sorterFound
+                        flash = index
+                        if (found && wanted != null) {
+                            // Carry the search into the document, so the word is highlighted there.
+                            query = wanted; searched = wanted; hits = sorterHits
+                            go(sorterHits.indexOfFirst { it.page == index }.coerceAtLeast(0))
+                        } else scope.launch { list.scrollToItem(index) }
+                        leave()
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             Modifier.fillMaxWidth().aspectRatio(doc.ratios[index] ?: 0.707f).background(Color.White)
-                                .border(if (index == current) 3.dp else 0.dp, if (index == current) Color(0xFFFF7A5C) else Color.Transparent),
-                        ) { thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize()) } }
+                                .border(if (index == current) 3.dp else 0.dp, if (index == current) Color(0xFFFF7A5C) else Color.Transparent)
+                                .clickable { openPage() },
+                        ) {
+                            thumb?.let { Image(it.asImageBitmap(), "Halaman ${index + 1}", Modifier.fillMaxSize()) }
+                            if (found) Canvas(Modifier.fillMaxSize()) {
+                                sorterHits.filter { it.page == index }.flatMap { it.boxes }.forEach {
+                                    drawRect(
+                                        Color(0x99FF9800),
+                                        Offset(it.left * size.width, it.top * size.height),
+                                        androidx.compose.ui.geometry.Size(
+                                            (it.width() * size.width).coerceAtLeast(6f), (it.height() * size.height).coerceAtLeast(4f),
+                                        ),
+                                    )
+                                }
+                            }
+                            Box(Modifier.align(Alignment.BottomEnd)) {
+                                Box(
+                                    Modifier.padding(4.dp).size(32.dp).background(Color(0xAA555555), RoundedCornerShape(50))
+                                        .clickable { more = true },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Icons.Default.MoreVert, "Opsi halaman ${index + 1}", Modifier.size(20.dp), tint = Color.White) }
+                                DropdownMenu(more, { more = false }, Modifier.background(Panel)) {
+                                    DropdownMenuItem(
+                                        text = { Text("Bagikan", color = Color.White) },
+                                        onClick = { more = false; share(index) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Simpan sebagai file", color = Color.White) },
+                                        onClick = { more = false; savingPage = index; pageSaver.launch("${name}_hal-${index + 1}.pdf") },
+                                    )
+                                }
+                            }
+                        }
                         Text("${index + 1}", color = Color.Gray)
                     }
                 }
