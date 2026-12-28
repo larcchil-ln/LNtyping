@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/row_root" android:layout_width="match_parent" android:layout_height="28dp"
+    android:orientation="vertical">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:orientation="horizontal">
+        <TextView android:id="@+id/row_marker" android:layout_width="30dp" android:layout_height="match_parent"
+            android:gravity="center" android:maxLines="1" android:fontFamily="serif-monospace" android:textSize="13sp" />
+        <FrameLayout android:layout_width="1dp" android:layout_height="match_parent" android:background="#80B03A2E" />
+        <TextView android:id="@+id/row_type" android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:gravity="center_vertical" android:paddingStart="6dp"
+            android:maxLines="1" android:ellipsize="end" android:fontFamily="serif-monospace" android:textSize="14sp" />
+        <TextView android:id="@+id/row_serif" android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:gravity="center_vertical" android:paddingStart="6dp"
+            android:maxLines="1" android:ellipsize="end" android:fontFamily="serif" android:textSize="14sp" android:visibility="gone" />
+        <TextView android:id="@+id/row_script" android:layout_width="0dp" android:layout_height="match_parent"
+            android:layout_weight="1" android:gravity="center_vertical" android:paddingStart="6dp"
+            android:maxLines="1" android:ellipsize="end" android:fontFamily="cursive" android:textSize="14sp" android:visibility="gone" />
+    </LinearLayout>
+    <FrameLayout android:id="@+id/row_rule" android:layout_width="match_parent" android:layout_height="1dp" />
+</LinearLayout>

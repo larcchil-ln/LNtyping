@@ -432,6 +432,9 @@ private fun StudioExperienceSection(
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+    ToggleRow("Garis buku", "Tulisan duduk di garis seperti buku tulis", settings.bookLinesEnabled, settings.accentColor) {
+        onUpdateSettings { s -> s.copy(bookLinesEnabled = it) }
+    }
     ToggleRow("Auto-Center Active Line", "Keep typing line comfortably centered in viewport", settings.autoCenterLineEnabled, settings.accentColor) {
         onUpdateSettings { s -> s.copy(autoCenterLineEnabled = it) }
     }

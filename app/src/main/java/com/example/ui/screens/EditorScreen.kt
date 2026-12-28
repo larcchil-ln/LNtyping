@@ -670,7 +670,7 @@ fun EditorScreen(
             val horizontalDeskPadding = 0.dp
             val paperInnerHorizontalPadding = if (isWide) 52.dp else 24.dp
             val topSheetPadding = 0.dp
-            val topSpace = (maxHeight * 0.16f).coerceAtLeast(32.dp)
+            val topSpace = 12.dp
             val paperMinHeight = maxHeight
 
             Column(
@@ -780,18 +780,6 @@ fun EditorScreen(
                                     .padding(bottom = 22.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = wordCountAlignment,
-                                ) {
-                                    Text(
-                                        text = "${uiState.stats.words} W",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = inkColor.copy(alpha = 0.30f),
-                                        letterSpacing = 1.2.sp,
-                                    )
-                                }
-
                                 Text(
                                     text = activeDocTitle.ifBlank { stringResource(R.string.untitled_document) },
                                     style = titleTextStyle.copy(
@@ -824,6 +812,18 @@ fun EditorScreen(
                                             .background(settings.accentColor.copy(alpha = 0.42f)),
                                     )
                                 }
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = wordCountAlignment,
+                                ) {
+                                    Text(
+                                        text = "${uiState.stats.words} W",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = inkColor.copy(alpha = 0.30f),
+                                        letterSpacing = 1.2.sp,
+                                    )
+                                }
+
                             }
 
                             val bodyBoxAlignment = when (settings.textAlignment) {
@@ -888,6 +888,23 @@ fun EditorScreen(
                                         }
                                         Box(
                                             modifier = Modifier.drawWithContent {
+                                                val page = textLayoutResult
+                                                if (settings.bookLinesEnabled && page != null) {
+                                                    // Rules follow each laid-out line, so enlarged text stays on its own rule.
+                                                    val rule = inkColor.copy(alpha = 0.16f)
+                                                    var y = 0f
+                                                    for (i in 0 until page.lineCount) {
+                                                        y = page.getLineBottom(i)
+                                                        drawLine(rule, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+                                                    }
+                                                    val step = (settings.fontSizeSp * settings.lineSpacingMultiplier).sp.toPx()
+                                                    repeat(14) {
+                                                        y += step
+                                                        drawLine(rule, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+                                                    }
+                                                    val margin = -8.dp.toPx()
+                                                    drawLine(Color(0x80B03A2E), Offset(margin, 0f), Offset(margin, y), 1.dp.toPx())
+                                                }
                                                 drawContent()
                                                 // readOnly hides the system cursor, so draw one for the typewriter keyboard.
                                                 val layout = textLayoutResult
@@ -1028,6 +1045,10 @@ fun EditorScreen(
                     EditorTool("Bold selection", Icons.Default.FormatBold, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "**")) { format("**") },
                     EditorTool("Italic selection", Icons.Default.FormatItalic, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "*")) { format("*") },
                     EditorTool("Underline selection", Icons.Default.FormatUnderlined, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "__")) { format("__") },
+                    EditorTool("Perbesar teks", label = "A+", active = RichTextHelper.isFormatActive(uiState.textFieldValue, "^^")) { format("^^") },
+                    EditorTool("Perkecil teks", label = "A−", active = RichTextHelper.isFormatActive(uiState.textFieldValue, ",,")) { format(",,") },
+                    EditorTool("Coret", label = "S̶", active = RichTextHelper.isFormatActive(uiState.textFieldValue, "~~")) { format("~~") },
+                    EditorTool("Stabilo", label = "🖍", active = RichTextHelper.isFormatActive(uiState.textFieldValue, "==")) { format("==") },
                     EditorTool("Normal (hapus format)", Icons.Default.FormatClear) { onTextChanged(RichTextHelper.clearFormatting(uiState.textFieldValue)) },
                     EditorTool("Bulleted selection", label = "•") { onTextChanged(RichTextHelper.toggleLinePrefix(uiState.textFieldValue, "• ")) },
                     EditorTool("Numbered selection", label = "1.") { onTextChanged(RichTextHelper.toggleLinePrefix(uiState.textFieldValue, "1. ")) },

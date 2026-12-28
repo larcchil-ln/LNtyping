@@ -1,5 +1,9 @@
 package com.example.util
 
+import android.text.style.RelativeSizeSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.BackgroundColorSpan
+import androidx.compose.ui.unit.em
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -73,6 +77,10 @@ object RichTextHelper {
     private val boldRegex = Regex("""\*\*([^*\n]+)\*\*""")
     private val italicRegex = Regex("""(?<!\*)\*([^*\n]+)\*(?!\*)""")
     private val underlineRegex = Regex("""__([^_\n]+)__""")
+    private val x0Regex = Regex("""\^\^(?=\S)([^\^\n]+)(?<=\S)\^\^""")
+    private val x1Regex = Regex("""~~(?=\S)([^~\n]+)(?<=\S)~~""")
+    private val x2Regex = Regex("""==(?=\S)([^=\n]+)(?<=\S)==""")
+    private val x3Regex = Regex(""",,(?=\S)([^,\n]+)(?<=\S),,""")
     private val attachmentRegex = Regex("""!\[([^\]\n]*)\]\(([^)\s\n]+)\)""")
     private val linkRegex = Regex("""(?<!\!)\[([^\]\n]+)\]\(([^)\s\n]+)\)""")
 
@@ -124,7 +132,7 @@ object RichTextHelper {
         var changed = true
         while (changed) {
             changed = false
-            for ((marker, regex) in listOf("**" to boldRegex, "__" to underlineRegex, "*" to italicRegex)) {
+            for ((marker, regex) in listOf("**" to boldRegex, "__" to underlineRegex, "*" to italicRegex, "^^" to x0Regex, "~~" to x1Regex, "==" to x2Regex, ",," to x3Regex)) {
                 regex.findAll(String(work)).toList().forEach { m ->
                     val open = m.range.first
                     val close = m.range.last + 1
@@ -141,7 +149,7 @@ object RichTextHelper {
     /** Markup plus the empty marker pair currently being typed into at the cursor. */
     private fun hiddenAt(text: String, cursor: Int, markup: Markup): BooleanArray {
         val hidden = markup.hidden.copyOf()
-        for (marker in listOf("**", "__", "*")) {
+        for (marker in listOf("**", "__", "*", "^^", "~~", "==", ",,")) {
             val n = marker.length
             if (cursor - n >= 0 && cursor + n <= text.length &&
                 text.substring(cursor - n, cursor + n) == marker + marker &&
@@ -316,7 +324,7 @@ object RichTextHelper {
             a.removeRange(cursor, cursor + 1) == b
         ) {
             val c = old.selection.start
-            for (marker in listOf("**", "__", "*")) {
+            for (marker in listOf("**", "__", "*", "^^", "~~", "==", ",,")) {
                 val n = marker.length
                 if (c - n >= 0 && c + n <= a.length && a.substring(c - n, c + n) == marker + marker) {
                     return TextFieldValue(a.removeRange(c - n, c + n), TextRange(c - n))
@@ -377,7 +385,7 @@ object RichTextHelper {
         var marks: Set<String>,
     )
 
-    private val formatOrder = listOf("__", "**", "*")
+    private val formatOrder = listOf("__", "**", "*", "^^", "~~", "==", ",,")
 
     /**
      * "Normal" button: removes Bold / Italic / Underline from the selection. With only a cursor,
@@ -673,6 +681,10 @@ object RichTextHelper {
                 "**" -> listOf(StyleSpan(Typeface.BOLD))
                 "*" -> listOf(StyleSpan(Typeface.ITALIC))
                 "__" -> listOf(UnderlineSpan())
+                "^^" -> listOf(RelativeSizeSpan(1.35f))
+                ",," -> listOf(RelativeSizeSpan(0.8f))
+                "~~" -> listOf(StrikethroughSpan())
+                "==" -> listOf(BackgroundColorSpan(0x66FFD54F))
                 else -> listOf(ForegroundColorSpan(accentColor), UnderlineSpan())
             }
             styles.forEach { style -> builder.setSpan(style, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
@@ -707,12 +719,27 @@ object RichTextHelper {
                 "**" -> SpanStyle(fontWeight = FontWeight.Bold)
                 "*" -> SpanStyle(fontStyle = FontStyle.Italic)
                 LINK -> SpanStyle(color = accentColor)
+                "^^" -> SpanStyle(fontSize = 1.35.em)
+                ",," -> SpanStyle(fontSize = 0.8.em)
+                "==" -> SpanStyle(background = Color(0x66FFD54F))
                 else -> null
             }
             if (style != null) annotated.addStyle(style, toShown[it.start], toShown[it.end])
         }
         underlined.forEach {
             annotated.addStyle(SpanStyle(textDecoration = TextDecoration.Underline), toShown[it.start], toShown[it.end])
+        }
+        markup.spans.filter { it.kind == "~~" }.forEach { strike ->
+            val from = toShown[strike.start]
+            val to = toShown[strike.end]
+            annotated.addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), from, to)
+            underlined.forEach {
+                val a = maxOf(from, toShown[it.start])
+                val b = minOf(to, toShown[it.end])
+                if (a < b) annotated.addStyle(
+                    SpanStyle(textDecoration = TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))), a, b,
+                )
+            }
         }
         val mapping = object : OffsetMapping {
             override fun originalToTransformed(offset: Int): Int = toShown[offset.coerceIn(0, text.length)]

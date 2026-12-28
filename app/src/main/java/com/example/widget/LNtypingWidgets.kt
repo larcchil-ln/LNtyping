@@ -7,6 +7,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StrikethroughSpan
 import android.view.View
 import android.widget.RemoteViews
 import com.example.MainActivity
@@ -34,10 +38,18 @@ enum class WidgetFont(val label: String, val viewId: Int) {
     SCRIPT("Tulisan tangan", R.id.widget_text_script),
 }
 
+enum class WidgetMode(val label: String) {
+    NOTE("Catatan"), CHECK("Centang"), NUMBER("Nomor"), LINES("Garis")
+}
+
+fun noteItems(text: String): List<String> = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
 data class NoteWidgetData(
     val text: String = "",
     val background: WidgetBackground = WidgetBackground.AGED,
     val font: WidgetFont = WidgetFont.TYPEWRITER,
+    val mode: WidgetMode = WidgetMode.NOTE,
+    val done: Set<Int> = emptySet(),
 )
 
 /** One small record per widget placed on the home screen. */
@@ -52,6 +64,9 @@ object NoteWidgetStore {
                 ?: WidgetBackground.AGED,
             font = WidgetFont.entries.firstOrNull { it.name == p.getString("font_$id", null) }
                 ?: WidgetFont.TYPEWRITER,
+            mode = WidgetMode.entries.firstOrNull { it.name == p.getString("mode_$id", null) }
+                ?: WidgetMode.NOTE,
+            done = p.getStringSet("done_$id", null).orEmpty().mapNotNull { it.toIntOrNull() }.toSet(),
         )
     }
 
@@ -60,16 +75,20 @@ object NoteWidgetStore {
             .putString("text_$id", data.text)
             .putString("bg_$id", data.background.name)
             .putString("font_$id", data.font.name)
+            .putString("mode_$id", data.mode.name)
+            .putStringSet("done_$id", data.done.map { it.toString() }.toSet())
             .apply()
     }
 
     fun delete(context: Context, id: Int) {
-        prefs(context).edit().remove("text_$id").remove("bg_$id").remove("font_$id").apply()
+        prefs(context).edit().remove("text_$id").remove("bg_$id").remove("font_$id").remove("mode_$id").remove("done_$id").apply()
     }
 }
 
 private const val ACTION_PREVIOUS = "com.example.widget.PREVIOUS_BACKGROUND"
 private const val ACTION_NEXT = "com.example.widget.NEXT_BACKGROUND"
+private const val ACTION_TOGGLE = "com.example.widget.TOGGLE_ITEM"
+private const val EXTRA_ITEM = "item"
 private const val FLAGS = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
 class NoteWidgetProvider : AppWidgetProvider() {
@@ -78,11 +97,25 @@ class NoteWidgetProvider : AppWidgetProvider() {
         appWidgetIds.forEach { render(context, appWidgetManager, it) }
     }
 
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
+        render(context, manager, id)
+    }
+
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         appWidgetIds.forEach { NoteWidgetStore.delete(context, it) }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_TOGGLE) {
+            val id = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            val item = intent.getIntExtra(EXTRA_ITEM, -1)
+            if (id == AppWidgetManager.INVALID_APPWIDGET_ID || item < 0) return
+            val data = NoteWidgetStore.load(context, id)
+            val done = if (item in data.done) data.done - item else data.done + item
+            NoteWidgetStore.save(context, id, data.copy(done = done))
+            render(context, AppWidgetManager.getInstance(context), id)
+            return
+        }
         val step = when (intent.action) {
             ACTION_PREVIOUS -> -1
             ACTION_NEXT -> 1
@@ -139,7 +172,71 @@ class NoteWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_prev, slide(ACTION_PREVIOUS))
             views.setOnClickPendingIntent(R.id.widget_next, slide(ACTION_NEXT))
+            renderList(context, manager, id, data, views, editIntent)
             manager.updateAppWidget(id, views)
+        }
+
+        /** Notebook rows: margin marker, red margin rule, text. Unfinished items come first. */
+        private fun renderList(
+            context: Context, manager: AppWidgetManager, id: Int,
+            data: NoteWidgetData, views: RemoteViews, editIntent: PendingIntent,
+        ) {
+            views.removeAllViews(R.id.widget_list)
+            val items = noteItems(data.text)
+            val asList = data.mode != WidgetMode.NOTE && items.isNotEmpty()
+            views.setViewVisibility(R.id.widget_list, if (asList) View.VISIBLE else View.GONE)
+            if (!asList) return
+            WidgetFont.entries.forEach { views.setViewVisibility(it.viewId, View.GONE) }
+
+            val ink = data.background.ink.toInt()
+            val faded = (ink and 0x00FFFFFF) or 0x70000000
+            val height = manager.getAppWidgetOptions(id)
+                .getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+            val space = ((height - 56) / 28).coerceIn(1, 12)
+            val order = items.indices.sortedBy { it in data.done }
+            val visible = if (items.size > space) (space - 1).coerceAtLeast(1) else space
+
+            order.take(visible).forEach { i ->
+                val done = i in data.done
+                val row = RemoteViews(context.packageName, R.layout.widget_row)
+                val marker = when (data.mode) {
+                    WidgetMode.CHECK -> if (done) "[✕]" else "[  ]"
+                    WidgetMode.NUMBER -> "${i + 1}."
+                    else -> if (done) "✓" else ""
+                }
+                val label = SpannableString(items[i])
+                if (done) label.setSpan(StrikethroughSpan(), 0, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                row.setTextViewText(R.id.row_marker, marker)
+                row.setTextColor(R.id.row_marker, ink)
+                WidgetFont.entries.forEach { font ->
+                    val view = when (font) {
+                        WidgetFont.TYPEWRITER -> R.id.row_type
+                        WidgetFont.SERIF -> R.id.row_serif
+                        WidgetFont.SCRIPT -> R.id.row_script
+                    }
+                    row.setViewVisibility(view, if (font == data.font) View.VISIBLE else View.GONE)
+                    row.setTextViewText(view, label)
+                    row.setTextColor(view, if (done) faded else ink)
+                }
+                row.setInt(R.id.row_rule, "setBackgroundColor", (ink and 0x00FFFFFF) or 0x30000000)
+                val toggle = Intent(context, NoteWidgetProvider::class.java)
+                    .setAction(ACTION_TOGGLE)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                    .putExtra(EXTRA_ITEM, i)
+                    .setData(Uri.parse("lntyping://widget/$id/item/$i"))
+                row.setOnClickPendingIntent(R.id.row_root, PendingIntent.getBroadcast(context, id, toggle, FLAGS))
+                views.addView(R.id.widget_list, row)
+            }
+            val done = data.done.count { it in items.indices }
+            val footer = RemoteViews(context.packageName, R.layout.widget_row)
+            footer.setTextViewText(R.id.row_marker, "")
+            val more = items.size - visible
+            footer.setTextViewText(R.id.row_type, (if (more > 0) "+$more lagi · " else "") + "$done/${items.size} selesai")
+            footer.setTextColor(R.id.row_type, faded)
+            footer.setOnClickPendingIntent(R.id.row_root, editIntent)
+            if (more > 0 || (data.mode == WidgetMode.CHECK && items.size < space)) {
+                views.addView(R.id.widget_list, footer)
+            }
         }
     }
 }

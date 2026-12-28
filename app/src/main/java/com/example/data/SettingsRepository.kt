@@ -33,7 +33,8 @@ class SettingsRepository(private val context: Context) {
         val PAPER_WIDTH = floatPreferencesKey("paper_width")
         val TEXT_ALIGNMENT = stringPreferencesKey("text_alignment")
         val TITLE_ALIGNMENT = stringPreferencesKey("title_alignment")
-        val SPOTLIGHT_ENABLED = booleanPreferencesKey("spotlight_enabled")
+        val BOOK_LINES = booleanPreferencesKey("book_lines")
+        val SPOTLIGHT_ENABLED = booleanPreferencesKey("spotlight_enabled_v2")
         val SPOTLIGHT_INTENSITY = floatPreferencesKey("spotlight_intensity")
         val SPOTLIGHT_SIZE = floatPreferencesKey("spotlight_size")
         val SPOTLIGHT_WARMTH = floatPreferencesKey("spotlight_warmth")
@@ -72,6 +73,7 @@ class SettingsRepository(private val context: Context) {
             typingSoundEnabled = prefs[Keys.TYPING_SOUND] ?: defaults.typingSoundEnabled,
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: defaults.hapticFeedbackEnabled,
             typewriterAnimationEnabled = prefs[Keys.TYPEWRITER_ANIM] ?: defaults.typewriterAnimationEnabled,
+            bookLinesEnabled = prefs[Keys.BOOK_LINES] ?: defaults.bookLinesEnabled,
             autoCenterLineEnabled = prefs[Keys.AUTO_CENTER] ?: defaults.autoCenterLineEnabled,
             showVirtualKeyboard = prefs[Keys.SHOW_VIRTUAL_KB] ?: defaults.showVirtualKeyboard,
             defaultAuthorName = prefs[Keys.DEFAULT_AUTHOR] ?: defaults.defaultAuthorName,
@@ -103,6 +105,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.TYPING_SOUND] = settings.typingSoundEnabled
             prefs[Keys.HAPTIC_FEEDBACK] = settings.hapticFeedbackEnabled
             prefs[Keys.TYPEWRITER_ANIM] = settings.typewriterAnimationEnabled
+            prefs[Keys.BOOK_LINES] = settings.bookLinesEnabled
             prefs[Keys.AUTO_CENTER] = settings.autoCenterLineEnabled
             prefs[Keys.SHOW_VIRTUAL_KB] = settings.showVirtualKeyboard
             prefs[Keys.DEFAULT_AUTHOR] = settings.defaultAuthorName

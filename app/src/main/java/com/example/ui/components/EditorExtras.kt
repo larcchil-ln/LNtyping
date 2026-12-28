@@ -127,8 +127,13 @@ fun ContextBar(tools: List<EditorTool>, background: Color, color: Color, accent:
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 2.dp),
     ) {
-        Row(modifier = Modifier.padding(horizontal = 4.dp)) {
-            tools.forEach { ToolButton(it, color, accent, Modifier.weight(1f)) }
+        // Two rows once the tools no longer fit comfortably in one.
+        androidx.compose.foundation.layout.Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+            tools.chunked(if (tools.size > 8) (tools.size + 1) / 2 else 8).forEach { line ->
+                Row(Modifier.fillMaxWidth()) {
+                    line.forEach { ToolButton(it, color, accent, Modifier.weight(1f)) }
+                }
+            }
         }
     }
 }

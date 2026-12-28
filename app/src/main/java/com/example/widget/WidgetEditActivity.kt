@@ -62,6 +62,7 @@ class WidgetEditActivity : ComponentActivity() {
             var text by rememberSaveable { mutableStateOf(saved.text) }
             var background by rememberSaveable { mutableStateOf(saved.background) }
             var font by rememberSaveable { mutableStateOf(saved.font) }
+            var mode by rememberSaveable { mutableStateOf(saved.mode) }
 
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFC9A362))) {
                 Box(
@@ -79,10 +80,18 @@ class WidgetEditActivity : ComponentActivity() {
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text("Catatan di home screen", style = MaterialTheme.typography.titleMedium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                WidgetMode.entries.forEach { item ->
+                                    FilterChip(selected = item == mode, onClick = { mode = item }, label = { Text(item.label) })
+                                }
+                            }
                             OutlinedTextField(
                                 value = text,
-                                onValueChange = { text = it.take(400) },
-                                placeholder = { Text("Tulis sesuatu…") },
+                                onValueChange = { text = it.take(800) },
+                                placeholder = { Text(if (mode == WidgetMode.NOTE) "Tulis sesuatu…" else "Satu baris = satu pengingat") },
                                 minLines = 3,
                                 maxLines = 6,
                                 modifier = Modifier.fillMaxWidth(),
@@ -128,7 +137,11 @@ class WidgetEditActivity : ComponentActivity() {
                                 TextButton(onClick = { finish() }) { Text("Batal") }
                                 Button(onClick = {
                                     val context = this@WidgetEditActivity
-                                    NoteWidgetStore.save(context, id, NoteWidgetData(text.trim(), background, font))
+                                    // Re-read so ticks made on the home screen survive, and follow items that moved.
+                                    val old = NoteWidgetStore.load(context, id)
+                                    val ticked = noteItems(old.text).filterIndexed { i, _ -> i in old.done }.toSet()
+                                    val done = noteItems(text).withIndex().filter { it.value in ticked }.map { it.index }.toSet()
+                                    NoteWidgetStore.save(context, id, NoteWidgetData(text.trim(), background, font, mode, done))
                                     NoteWidgetProvider.render(context, AppWidgetManager.getInstance(context), id)
                                     setResult(Activity.RESULT_OK, result)
                                     finish()

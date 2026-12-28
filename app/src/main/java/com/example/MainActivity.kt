@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.runtime.setValue
 import com.example.util.DocumentImporter
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -150,16 +151,27 @@ class MainActivity : ComponentActivity() {
             }
 
             val importScope = rememberCoroutineScope()
+            var pdfUri by remember { mutableStateOf<android.net.Uri?>(null) }
+            fun importAsText(uri: android.net.Uri) {
+                viewModel.notifyMessage("Mengimpor file…")
+                importScope.launch {
+                    withContext(Dispatchers.IO) { DocumentImporter.read(context, uri) }
+                        .onSuccess { (title, content) -> viewModel.importDocument(title, content) }
+                        .onFailure { err -> viewModel.notifyMessage("Import gagal: ${err.message}") }
+                }
+            }
+            pdfUri?.let { uri ->
+                com.example.ui.screens.PdfViewerDialog(
+                    uri = uri,
+                    onEditText = { pdfUri = null; importAsText(uri) },
+                    onDismiss = { pdfUri = null },
+                )
+            }
             val importTxtLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument(),
             ) { uri ->
                 if (uri != null) {
-                    viewModel.notifyMessage("Mengimpor file…")
-                    importScope.launch {
-                        withContext(Dispatchers.IO) { DocumentImporter.read(context, uri) }
-                            .onSuccess { (title, content) -> viewModel.importDocument(title, content) }
-                            .onFailure { err -> viewModel.notifyMessage("Import gagal: ${err.message}") }
-                    }
+                    if (context.contentResolver.getType(uri) == "application/pdf") pdfUri = uri else importAsText(uri)
                 }
             }
 
