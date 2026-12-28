@@ -105,12 +105,6 @@ fun DocumentsScreen(
     onDeleteDocument: (Long) -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    // The library is the last stop: back leaves the app (after clearing a search first).
-    BackHandler {
-        if (selected != null) selected = null
-        else if (searching) { searching = false; onSearchQueryChange("") }
-        else (context as? android.app.Activity)?.moveTaskToBack(true)
-    }
     var selected by remember { mutableStateOf<DocumentEntity?>(null) }
     var searching by remember { mutableStateOf(searchQuery.isNotEmpty()) }
     var gear by remember { mutableStateOf(false) }
@@ -119,6 +113,12 @@ fun DocumentsScreen(
     var reminding by remember { mutableStateOf<Pair<Long?, String>?>(null) }
     val homePrefs = remember { context.getSharedPreferences("home", android.content.Context.MODE_PRIVATE) }
     var themeIndex by remember { mutableIntStateOf(homePrefs.getInt("theme", 0)) }
+    // The library is the last stop: back leaves the app (after clearing a search first).
+    BackHandler {
+        if (selected != null) selected = null
+        else if (searching) { searching = false; onSearchQueryChange("") }
+        else (context as? android.app.Activity)?.moveTaskToBack(true)
+    }
     var styles by remember { mutableStateOf(CardStyles.load(context)) }
     var styling by remember { mutableStateOf<DocumentEntity?>(null) }
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites, 2=Recent
