@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,7 +96,14 @@ fun DocumentsScreen(
     onRenameDocument: (Long, String) -> Unit,
     onDeleteDocument: (Long) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // The library is the last stop: back leaves the app (after clearing a search first).
+    BackHandler {
+        if (searchQuery.isNotEmpty()) onSearchQueryChange("")
+        else (context as? android.app.Activity)?.moveTaskToBack(true)
+    }
+    var styles by remember { mutableStateOf(CardStyles.load(context)) }
+    var styling by remember { mutableStateOf<DocumentEntity?>(null) }
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites, 2=Recent
     var pendingDeleteDoc by remember { mutableStateOf<DocumentEntity?>(null) }
     var pendingRenameDoc by remember { mutableStateOf<DocumentEntity?>(null) }
@@ -278,7 +287,7 @@ fun DocumentsScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(filteredDocs, key = { it.id }) { doc ->
@@ -294,6 +303,8 @@ fun DocumentsScreen(
                                 onShare = { onShareDocument(doc) },
                                 onRename = { pendingRenameDoc = doc },
                                 onDelete = { pendingDeleteDoc = doc },
+                                style = CardStyles.of(styles, doc.id),
+                                onStyle = { styling = doc },
                             )
                         }
                     }
@@ -313,6 +324,18 @@ fun DocumentsScreen(
         ) {
             Icon(Icons.Default.Add, stringResource(R.string.create_new_document))
         }
+    }
+
+    styling?.let { doc ->
+        CardStyleSheet(
+            current = CardStyles.of(styles, doc.id),
+            accent = settings.accentColor,
+            onDismiss = { styling = null },
+            onPick = { style, everyCard ->
+                styles = CardStyles.save(context, doc.id, style, everyCard)
+                styling = null
+            },
+        )
     }
 
     pendingRenameDoc?.let { doc ->
@@ -359,14 +382,22 @@ private fun DocumentCard(
     onShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    style: String,
+    onStyle: () -> Unit,
 ) {
+    val custom = CardStyles.textColor(style)
+    val ink = custom ?: onDesk
+    val muted = custom?.copy(alpha = 0.78f) ?: onDeskMuted
+    val mark = custom ?: accentColor
+    val brush = CardStyles.brush(style)
+    var menu by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag("document_card_${document.id}"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = surfaceColor,
         tonalElevation = if (isActive) 4.dp else 1.dp,
         border = BorderStroke(
@@ -374,82 +405,74 @@ private fun DocumentCard(
             color = if (isActive) accentColor else onDesk.copy(alpha = 0.12f),
         ),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Box(if (brush != null) Modifier.background(brush) else Modifier) {
+            if (style.startsWith("i:")) {
+                coil.compose.AsyncImage(
+                    model = java.io.File(style.drop(2)),
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+                // Shade so the text stays readable on any picture, darkest where the text is.
+                Box(
+                    Modifier.matchParentSize().background(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.40f)),
+                        ),
+                    ),
+                )
+            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isActive) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(accentColor))
-                        }
+                        if (isActive) Box(Modifier.size(7.dp).clip(CircleShape).background(mark))
                         Text(
-                            text = document.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = onDesk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            document.title, style = MaterialTheme.typography.titleMedium, color = ink,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    val made = remember(document.createdAt) {
+                        java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.getDefault()).format(java.util.Date(document.createdAt))
+                    }
                     Text(
-                        text = DateFormatter.formatModified(document.updatedAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = onDeskMuted,
+                        "$made · ${DateFormatter.formatModified(document.updatedAt)} · ${document.wordCount} words",
+                        style = MaterialTheme.typography.labelSmall, color = muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    val snippet = com.example.util.RichTextHelper.toPlain(document.content).trim()
+                        .replace(Regex("\\s+"), " ").ifEmpty { "Blank sheet — tap to begin typing." }
+                    Text(
+                        snippet, fontFamily = CourierPrimeFontFamily, fontSize = 13.sp, color = ink.copy(alpha = 0.85f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-
-                IconButton(onClick = onToggleFavorite) {
+                IconButton(onClick = onToggleFavorite, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = if (document.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
                         contentDescription = if (document.isFavorite) "Remove favorite" else "Favorite",
-                        tint = if (document.isFavorite) accentColor else onDeskMuted,
+                        tint = if (document.isFavorite) mark else muted,
                         modifier = Modifier.size(20.dp),
                     )
                 }
-            }
-
-            val snippet = com.example.util.RichTextHelper.toPlain(document.content).trim().ifEmpty { "Blank sheet — tap to begin typing." }
-            Text(
-                text = snippet,
-                fontFamily = CourierPrimeFontFamily,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = if (document.content.isBlank()) onDeskMuted.copy(alpha = 0.6f) else onDesk.copy(alpha = 0.78f),
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${document.wordCount} words", style = MaterialTheme.typography.labelSmall, color = accentColor.copy(alpha = 0.9f))
-                    Text("${document.charCount} chars", style = MaterialTheme.typography.labelSmall, color = onDeskMuted)
-                }
-                // Date the document was made.
-                Text(
-                    remember(document.createdAt) {
-                        java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.getDefault()).format(java.util.Date(document.createdAt))
-                    },
-                    Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = onDeskMuted,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Default.Share, "Share ${document.title}", tint = accentColor, modifier = Modifier.size(18.dp))
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.MoreVert, "Opsi ${document.title}", tint = muted, modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = onRename, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Default.DriveFileRenameOutline, "Rename ${document.title}", tint = onDeskMuted, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Default.DeleteOutline, "Delete ${document.title}", tint = onDeskMuted, modifier = Modifier.size(18.dp))
+                    androidx.compose.material3.DropdownMenu(menu, { menu = false }) {
+                        @Composable
+                        fun item(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, action: () -> Unit) =
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(label) },
+                                leadingIcon = { Icon(icon, null) },
+                                onClick = { menu = false; action() },
+                            )
+                        item("Tampilan kartu", Icons.Default.Palette, onStyle)
+                        item("Bagikan", Icons.Default.Share, onShare)
+                        item("Ganti nama", Icons.Default.DriveFileRenameOutline, onRename)
+                        item("Hapus", Icons.Default.DeleteOutline, onDelete)
                     }
                 }
             }

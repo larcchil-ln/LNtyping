@@ -1262,8 +1262,27 @@ fun EditorScreen(
                 border = BorderStroke(0.6.dp, settings.accentColor.copy(alpha = 0.45f)),
                 modifier = Modifier.animateContentSize(),
             ) {
-                Row(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
-                    val size = Modifier.width(42.dp)
+                Row(
+                    modifier = Modifier.padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    @Composable
+                    fun quick(tool: EditorTool) = Box(
+                        Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (tool.active) settings.accentColor else barColor.copy(alpha = 0.07f))
+                            .clickable(onClickLabel = tool.description, onClick = tool.onClick)
+                            .testTag(tool.tag),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // A filled circle marks what is switched on.
+                        val tint = if (tool.active) Color(0xFF1A1610) else barColor
+                        val icon = tool.icon
+                        if (icon != null) Icon(icon, tool.description, tint = tint, modifier = Modifier.size(19.dp))
+                        else Text(tool.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tint)
+                    }
                     if (quickBarOpen) {
                         listOf(
                             EditorTool("Writing tools", label = "Aa", active = formatBarOpen) { formatBarOpen = !formatBarOpen },
@@ -1280,15 +1299,12 @@ fun EditorScreen(
                             EditorTool("Typewriter keyboard", Icons.Default.Keyboard, active = settings.showVirtualKeyboard) {
                                 onToggleVirtualKeyboard()
                             },
-                        ).forEach { ToolButton(it, barColor, settings.accentColor, size) }
+                        ).forEach { quick(it) }
                     }
-                    ToolButton(
+                    quick(
                         EditorTool("Show or hide quick bar", label = if (quickBarOpen) "›" else "•••") {
                             quickBarOpen = !quickBarOpen
                         },
-                        barColor,
-                        settings.accentColor,
-                        size,
                     )
                 }
             }
