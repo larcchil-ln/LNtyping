@@ -94,6 +94,7 @@ fun DocumentsScreen(
     onRenameDocument: (Long, String) -> Unit,
     onDeleteDocument: (Long) -> Unit,
 ) {
+    BackHandler(onBack = onBack)
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Favorites, 2=Recent
     var pendingDeleteDoc by remember { mutableStateOf<DocumentEntity?>(null) }
     var pendingRenameDoc by remember { mutableStateOf<DocumentEntity?>(null) }
@@ -428,18 +429,26 @@ private fun DocumentCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${document.wordCount} words", style = MaterialTheme.typography.labelSmall, color = accentColor.copy(alpha = 0.9f))
                     Text("${document.charCount} chars", style = MaterialTheme.typography.labelSmall, color = onDeskMuted)
                 }
+                // Date the document was made.
+                Text(
+                    remember(document.createdAt) {
+                        java.text.SimpleDateFormat("dd/MM/yy", java.util.Locale.getDefault()).format(java.util.Date(document.createdAt))
+                    },
+                    Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = onDeskMuted,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, softWrap = false,
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onShare) {
+                    IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Default.Share, "Share ${document.title}", tint = accentColor, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onRename) {
+                    IconButton(onClick = onRename, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Default.DriveFileRenameOutline, "Rename ${document.title}", tint = onDeskMuted, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onDelete) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Default.DeleteOutline, "Delete ${document.title}", tint = onDeskMuted, modifier = Modifier.size(18.dp))
                     }
                 }

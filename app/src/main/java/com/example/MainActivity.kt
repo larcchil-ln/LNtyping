@@ -253,6 +253,9 @@ class MainActivity : ComponentActivity() {
                                         onToggleSpotlight = {
                                             viewModel.updateSettings { it.copy(spotlightEnabled = !it.spotlightEnabled) }
                                         },
+                                        onToggleCarriage = {
+                                            viewModel.updateSettings { it.copy(carriageEnabled = !it.carriageEnabled) }
+                                        },
                                         onToggleVirtualKeyboard = {
                                             viewModel.updateSettings { it.copy(showVirtualKeyboard = !it.showVirtualKeyboard) }
                                         },

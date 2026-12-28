@@ -1,6 +1,16 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.example.ui.screens
 
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.Image
 import com.example.ui.components.TitleStyleSheet
 import com.example.model.TypewriterFont
@@ -216,6 +226,7 @@ fun EditorScreen(
     onOpenSettings: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleSpotlight: () -> Unit,
+    onToggleCarriage: () -> Unit,
     onToggleVirtualKeyboard: () -> Unit,
     onAdjustFontSize: (Float) -> Unit,
     onTextAlignmentChange: (EditorTextAlignment) -> Unit,
@@ -266,9 +277,23 @@ fun EditorScreen(
         }
     }
 
+    // Search inside the open document; matches blink yellow for two seconds.
+    var searchText by remember(uiState.activeDocument?.id) { mutableStateOf<String?>(null) }
+    var matches by remember(uiState.activeDocument?.id) { mutableStateOf(listOf<Int>()) }
+    var matchAt by remember { mutableIntStateOf(0) }
+    var matchLength by remember { mutableIntStateOf(0) }
+    var blinkRun by remember { mutableIntStateOf(0) }
+    var blinkOn by remember { mutableStateOf(false) }
+    var titleMatch by remember { mutableStateOf(false) }
+    LaunchedEffect(blinkRun) {
+        if (blinkRun > 0) repeat(8) { blinkOn = it % 2 == 0; delay(250) }
+        blinkOn = false
+    }
+
     // Back returns to the document library instead of leaving the app.
     BackHandler {
         when {
+            searchText != null -> { searchText = null; blinkOn = false }
             selectedImage >= 0 -> selectedImage = -1
             formatBarOpen -> formatBarOpen = false
             else -> onOpenDocuments()
@@ -387,6 +412,32 @@ fun EditorScreen(
         }
     }
 
+    suspend fun showMatch(number: Int) {
+        val layout = textLayoutResult ?: return
+        val from = matches.getOrNull(number) ?: return
+        matchAt = number
+        blinkRun++
+        val line = layout.getBoundingBox(from.coerceAtMost(layout.layoutInput.text.length - 1)).top
+        val target = scrollState.value + bodyTopPx - viewportTopPx + line - viewportHeightPx * 0.3f
+        scrollState.animateScrollTo(target.toInt().coerceIn(0, scrollState.maxValue))
+    }
+    LaunchedEffect(searchText) {
+        val wanted = searchText?.trim().orEmpty()
+        matches = emptyList()
+        titleMatch = false
+        if (wanted.isEmpty()) return@LaunchedEffect
+        delay(350)
+        // Searches the text as shown, without the formatting tokens.
+        val shown = textLayoutResult?.layoutInput?.text?.text.orEmpty()
+        matches = generateSequence(shown.indexOf(wanted, 0, true).takeIf { it >= 0 }) { from ->
+            shown.indexOf(wanted, from + wanted.length, true).takeIf { it >= 0 }
+        }.toList()
+        matchLength = wanted.length
+        titleMatch = activeDocTitle.contains(wanted, true)
+        if (titleMatch) { matchAt = 0; blinkRun++; scrollState.animateScrollTo(0) }
+        else showMatch(0)
+    }
+
     // Hide soft IME automatically when custom virtual typewriter keyboard is active
     LaunchedEffect(settings.showVirtualKeyboard) {
         if (settings.showVirtualKeyboard) {
@@ -448,7 +499,50 @@ fun EditorScreen(
             },
     ) {
         // Minimalist Floating Top Navigation Bar
-        Row(
+        val typed = searchText
+        if (typed != null) {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            fun go(step: Int) {
+                if (matches.isNotEmpty()) scope.launch { showMatch((matchAt + step + matches.size) % matches.size) }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).height(48.dp)
+                    .clip(CircleShape).background(onDeskColor.copy(alpha = 0.09f))
+                    .padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { searchText = null; blinkOn = false }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.ArrowBack, "Tutup pencarian", tint = onDeskColor)
+                }
+                BasicTextField(
+                    value = typed,
+                    onValueChange = { searchText = it },
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp).focusRequester(focus),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = onDeskColor),
+                    cursorBrush = SolidColor(settings.accentColor),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide(); go(0) }),
+                    decorationBox = { field ->
+                        Box {
+                            if (typed.isEmpty()) Text("Cari di tulisan", color = onDeskMuted)
+                            field()
+                        }
+                    },
+                )
+                if (typed.isNotBlank()) Text(
+                    if (matches.isNotEmpty()) "${matchAt + 1}/${matches.size}" else if (titleMatch) "judul" else "0",
+                    style = MaterialTheme.typography.labelMedium, color = onDeskMuted,
+                )
+                IconButton(onClick = { go(-1) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.KeyboardArrowUp, "Sebelumnya", tint = onDeskColor)
+                }
+                IconButton(onClick = { go(1) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Berikutnya", tint = onDeskColor)
+                }
+            }
+        } else Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -489,7 +583,7 @@ fun EditorScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = onDeskColor,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE),
                     )
                     SaveStatusIndicator(status = uiState.saveStatus, mutedColor = onDeskMuted)
                 }
@@ -497,34 +591,23 @@ fun EditorScreen(
 
             // Primary entry actions: Share Studio, Spotlight, Settings, Overflow
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // Core V3.1 Entry Point: Share Studio
                 Surface(
-                    onClick = { onOpenShareStudio(selectedSnippet) },
-                    shape = RoundedCornerShape(12.dp),
+                    onClick = { searchText = "" },
+                    shape = CircleShape,
                     color = settings.accentColor.copy(alpha = 0.16f),
                     border = BorderStroke(0.8.dp, settings.accentColor.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .padding(end = 2.dp)
-                        .testTag("open_share_studio_button"),
+                        .testTag("open_search_button"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Open Share Studio",
-                            tint = settings.accentColor,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Share",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = settings.accentColor,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Icon(Icons.Default.Search, "Cari", tint = settings.accentColor, modifier = Modifier.size(16.dp))
+                        Text("Cari", style = MaterialTheme.typography.labelMedium, color = settings.accentColor, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -796,6 +879,7 @@ fun EditorScreen(
                                             keyboardController?.hide()
                                             showTitleSheet = true
                                         }
+                                        .background(if (titleMatch && blinkOn) Color(0x99FFD600) else Color.Transparent)
                                         .testTag("inline_title_input"),
                                 )
 
@@ -910,6 +994,12 @@ fun EditorScreen(
                                                     val margin = -8.dp.toPx()
                                                     drawLine(Color(0x80B03A2E), Offset(margin, 0f), Offset(margin, y), 1.dp.toPx())
                                                 }
+                                                if (blinkOn && page != null) matches.forEach { from ->
+                                                    val end = from + matchLength
+                                                    if (end <= page.layoutInput.text.length) {
+                                                        drawPath(page.getPathForRange(from, end), Color(0x99FFD600))
+                                                    }
+                                                }
                                                 drawContent()
                                                 // readOnly hides the system cursor, so draw one for the typewriter keyboard.
                                                 val layout = textLayoutResult
@@ -1004,6 +1094,26 @@ fun EditorScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .offset { IntOffset(0, railY.toInt()) },
+                )
+            }
+            // Small button to hide the carriage and bring it back.
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(0, railY.toInt() + 36.dp.roundToPx()) }
+                    .padding(end = 10.dp)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(onDeskColor.copy(alpha = 0.10f))
+                    .clickable { onToggleCarriage() }
+                    .testTag("toggle_carriage_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (settings.carriageEnabled) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                    contentDescription = if (settings.carriageEnabled) "Sembunyikan garis ketik" else "Tampilkan garis ketik",
+                    tint = settings.accentColor,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }

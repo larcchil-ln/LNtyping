@@ -53,6 +53,7 @@ import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
@@ -82,7 +83,13 @@ private val Gap = Color(0xFF141414)
 private val Panel = Color(0xFF3A3530)
 
 /** A line made with one tool; points are fractions of the page, [width] of the page width. */
-private data class Mark(val page: Int, val marker: Boolean, val points: List<Offset>, val color: Color, val width: Float)
+private data class Mark(val page: Int, val kind: Tool, val points: List<Offset>, val color: Color, val width: Float, val id: Long = System.nanoTime()) {
+    val marker get() = kind == Tool.MARKER
+    /** The smallest rectangle around the points, as page fractions. */
+    fun bounds() = android.graphics.RectF(
+        points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y },
+    )
+}
 private enum class Tool(val label: String, val color: Color, val width: Float) {
     PEN("Pena", Color(0xFF1F5FD0), 0.004f),
     MARKER("Stabilo", Color(0xFFFFD400), 0.025f),
@@ -105,6 +112,21 @@ private fun DrawScope.drawMark(mark: Mark) {
         path, if (mark.marker) mark.color.copy(alpha = 0.4f) else mark.color,
         style = Stroke(mark.width * size.width, cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
+}
+
+/** Dashed frame with a resize handle around the chosen mark. */
+private fun DrawScope.drawSelection(mark: Mark) {
+    val box = mark.bounds()
+    val pad = 8.dp.toPx()
+    val topLeft = Offset(box.left * size.width - pad, box.top * size.height - pad)
+    val area = androidx.compose.ui.geometry.Size(box.width() * size.width + pad * 2, box.height() * size.height + pad * 2)
+    drawRect(
+        Color(0xFF1E88E5), topLeft, area,
+        style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f))),
+    )
+    val corner = topLeft + Offset(area.width, area.height)
+    drawCircle(Color.White, 9.dp.toPx(), corner)
+    drawCircle(Color(0xFF1E88E5), 7.dp.toPx(), corner)
 }
 
 /** Distance from [p] to the line from [a] to [b], so long box edges can be erased too. */
@@ -557,6 +579,9 @@ fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
     var tool by remember { mutableStateOf(Tool.PEN) }
     var colors by remember { mutableStateOf(Tool.values().associateWith { it.color }) }
     var sizes by remember { mutableStateOf(Tool.values().associateWith { 1f }) }
+    var selected by remember(uri) { mutableStateOf<Long?>(null) }
+    var beforeSlide by remember(uri) { mutableStateOf<List<Mark>?>(null) }
+    LaunchedEffect(editing, tool) { if (!editing || tool == Tool.ERASER) selected = null }
     var marks by remember(uri) { mutableStateOf(listOf<Mark>()) }
     var undo by remember(uri) { mutableStateOf(listOf<List<Mark>>()) }
     var redo by remember(uri) { mutableStateOf(listOf<List<Mark>>()) }
@@ -666,6 +691,8 @@ fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
             sorter && sorterQuery != null -> sorterQuery = null
             sorter -> sorter = false
             query != null -> { query = null; hits = emptyList(); searched = "" }
+            selected != null -> selected = null
+            editing -> editing = false
             marks != saved -> confirmClose = true
             else -> onDismiss()
         }
@@ -736,9 +763,9 @@ fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
                     }
                     IconAction(Icons.Default.KeyboardArrowDown, "Cari berikutnya") { search() }
                 } else {
-                    Text(name, Modifier.weight(1f), color = Ink, fontFamily = FontFamily.Serif, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
-                    if (editing) TextButton(onClick = { saver.launch("$name.pdf") }) { Text("Simpan", color = Ink) }
+                    Text(name, Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE), color = Ink, fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold, maxLines = 1, style = MaterialTheme.typography.titleLarge)
+                    if (editing || marks != saved) TextButton(onClick = { saver.launch("$name.pdf") }) { Text("Simpan", color = Ink) }
                     IconAction(Icons.Default.Edit, "Edit", if (editing) Brass else Ink) { editing = !editing }
                     if (!editing) IconAction(Icons.Default.Search, "Cari") { query = "" }
                 }
@@ -843,17 +870,26 @@ fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
                                 val factor = sizes.getValue(kind)
                                 val stroke = kind.width * factor
                                 if (!editing) detectTapGestures(onTap = { if (!tapOnlyReveals) solo = index }) else awaitEachGesture {
-                                    fun norm(p: Offset) = Offset(p.x / size.width, p.y / size.height)
+                                    val w = size.width.toFloat()
+                                    val h = size.height.toFloat()
+                                    fun norm(p: Offset) = Offset(p.x / w, p.y / h)
+                                    fun px(p: Offset) = Offset(p.x * w, p.y * h)
+                                    fun near(m: Mark, p: Offset, reach: Float) = m.points.indices.any { i ->
+                                        distance(p, px(m.points[i]), px(m.points[(i + 1).coerceAtMost(m.points.lastIndex)])) < reach
+                                    }
+                                    fun inside(m: Mark, p: Offset, pad: Float) = m.bounds().let {
+                                        p.x >= it.left * w - pad && p.x <= it.right * w + pad &&
+                                            p.y >= it.top * h - pad && p.y <= it.bottom * h + pad
+                                    }
                                     /** The points of the shape being made, from where the finger started and is now. */
                                     fun shape(line: List<Offset>, start: Offset, now: Offset): List<Offset> = when (kind) {
                                         Tool.BOX -> listOf(start, Offset(now.x, start.y), now, Offset(start.x, now.y), start)
                                         Tool.CHECK -> {
                                             val r = 0.022f * factor
-                                            val tall = size.width.toFloat() / size.height
                                             listOf(
                                                 Offset(now.x - r, now.y),
-                                                Offset(now.x - r * 0.3f, now.y + r * 0.7f * tall),
-                                                Offset(now.x + r, now.y - r * 0.8f * tall),
+                                                Offset(now.x - r * 0.3f, now.y + r * 0.7f * w / h),
+                                                Offset(now.x + r, now.y - r * 0.8f * w / h),
                                             )
                                         }
                                         else -> line
@@ -864,8 +900,22 @@ fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
                                     var line = listOf(start)
                                     var now = down.position
                                     var pinched = false
+                                    var moved = false
                                     val before = marks
                                     var erased = before
+
+                                    val chosen = before.firstOrNull { it.id == selected && it.page == index }
+                                    val resizing = chosen != null && chosen.bounds().let {
+                                        (down.position - Offset(it.right * w + 8.dp.toPx(), it.bottom * h + 8.dp.toPx())).getDistance() < 24.dp.toPx()
+                                    }
+                                    val touched = if (kind == Tool.ERASER) null
+                                    else if (chosen != null && (resizing || inside(chosen, down.position, 12.dp.toPx()))) chosen
+                                    else before.lastOrNull {
+                                        it.page == index && (near(it, down.position, 16.dp.toPx()) || (it.kind == Tool.CHECK && inside(it, down.position, 8.dp.toPx())))
+                                    }
+                                    // Pen and stabilo still draw across other marks; only the chosen one is dragged.
+                                    val dragged = touched?.takeIf { it === chosen || kind == Tool.BOX || kind == Tool.CHECK }
+
                                     do {
                                         val event = awaitPointerEvent()
                                         if (event.changes.count { it.pressed } > 1) pinched = true
@@ -873,30 +923,45 @@ fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
                                         if (!pinched) {
                                             now = finger.position
                                             line = line + norm(now)
+                                            if ((now - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
                                             if (kind == Tool.ERASER) {
                                                 val reach = 18.dp.toPx() * factor
-                                                fun px(p: Offset) = Offset(p.x * size.width, p.y * size.height)
-                                                erased = erased.filterNot { m ->
-                                                    m.page == index && (0 until m.points.size).any { i ->
-                                                        distance(now, px(m.points[i]), px(m.points[(i + 1).coerceAtMost(m.points.lastIndex)])) < reach
-                                                    }
-                                                }
+                                                erased = erased.filterNot { it.page == index && near(it, now, reach) }
                                                 marks = erased
+                                            } else if (dragged != null) {
+                                                if (moved) {
+                                                    selected = dragged.id
+                                                    val by = norm(now) - start
+                                                    val box = dragged.bounds()
+                                                    val next = if (resizing) {
+                                                        val sx = ((box.width() + by.x) / box.width().coerceAtLeast(0.001f)).coerceIn(0.2f, 8f)
+                                                        val sy = ((box.height() + by.y) / box.height().coerceAtLeast(0.001f)).coerceIn(0.2f, 8f)
+                                                        dragged.points.map { Offset(box.left + (it.x - box.left) * sx, box.top + (it.y - box.top) * sy) }
+                                                    } else dragged.points.map { it + by }
+                                                    marks = before.map { if (it.id == dragged.id) it.copy(points = next) else it }
+                                                }
                                             } else live = shape(line, start, norm(now))
                                             finger.consume()
                                         }
                                     } while (event.changes.any { it.pressed })
                                     live = emptyList()
-                                    val tooSmall = kind == Tool.BOX && (now - down.position).getDistance() < 8.dp.toPx()
+
+                                    val result = marks
                                     if (kind == Tool.ERASER) { marks = before; change(erased) }
-                                    else if (!pinched && !tooSmall) {
-                                        change(before + Mark(index, kind == Tool.MARKER, shape(line, start, norm(now)), color, stroke))
+                                    else if (pinched) marks = before
+                                    else if (dragged != null && moved) { marks = before; change(result) }
+                                    else if (!moved && touched != null) selected = touched.id
+                                    else if (!moved && selected != null) selected = null
+                                    else if (kind != Tool.BOX || moved) {
+                                        selected = null
+                                        change(before + Mark(index, kind, shape(line, start, norm(now)), color, stroke))
                                     }
                                 }
                             },
                         ) {
                             marks.filter { it.page == index }.forEach { drawMark(it) }
-                            drawMark(Mark(index, tool == Tool.MARKER, live, colors.getValue(tool), tool.width * sizes.getValue(tool)))
+                            drawMark(Mark(index, tool, live, colors.getValue(tool), tool.width * sizes.getValue(tool)))
+                            marks.firstOrNull { it.id == selected && it.page == index }?.let { drawSelection(it) }
                         }
                         Text("${index + 1}/${doc.count}", Modifier.align(Alignment.BottomEnd).padding(12.dp), color = Color.Gray)
                     }
@@ -991,22 +1056,51 @@ fun PdfViewerDialog(uri: Uri, onDismiss: () -> Unit) {
             }
 
             if (editing) Column(Modifier.fillMaxWidth().background(Gap)) {
-                if (tool != Tool.ERASER) Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    Palette.forEach { color ->
-                        val chosen = colors.getValue(tool) == color
-                        Box(
-                            Modifier.size(30.dp).background(color, RoundedCornerShape(50))
-                                .border(if (chosen) 3.dp else 1.dp, if (chosen) Color.White else Color.Gray, RoundedCornerShape(50))
-                                .clickable { colors = colors + (tool to color) },
-                        )
+                val picked = marks.firstOrNull { it.id == selected }
+                fun update(next: (Mark) -> Mark) = marks.map { if (it.id == selected) next(it) else it }
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (picked != null) "${picked.kind.label} terpilih" else tool.label,
+                        Modifier.weight(1f), color = Color.White, fontWeight = FontWeight.Bold,
+                    )
+                    if (picked != null) TextButton(onClick = { change(marks.filterNot { it.id == picked.id }); selected = null }) {
+                        Text("Hapus", color = Color(0xFFFF7A5C))
+                    }
+                    TextButton(onClick = { if (picked != null) selected = null else editing = false }) {
+                        Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = Brass)
+                        Text(" Selesai", color = Brass)
+                    }
+                }
+                if (tool != Tool.ERASER) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        Palette.forEach { color ->
+                            val active = (picked?.color ?: colors.getValue(tool)) == color
+                            Box(
+                                Modifier.size(30.dp).background(color, RoundedCornerShape(50))
+                                    .border(if (active) 3.dp else 1.dp, if (active) Color.White else Color.Gray, RoundedCornerShape(50))
+                                    .clickable {
+                                        if (picked != null) change(update { it.copy(color = color) })
+                                        else colors = colors + (tool to color)
+                                    },
+                            )
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (tool == Tool.CHECK) "Ukuran" else "Tebal", color = Color.White)
+                    Text(if (picked == null && tool == Tool.CHECK) "Ukuran" else "Tebal", color = Color.White)
                     Slider(
-                        sizes.getValue(tool), { sizes = sizes + (tool to it) }, Modifier.weight(1f).padding(start = 12.dp),
+                        value = if (picked != null) (picked.width / picked.kind.width).coerceIn(0.5f, 3f) else sizes.getValue(tool),
+                        onValueChange = { value ->
+                            if (picked != null) {
+                                if (beforeSlide == null) beforeSlide = marks
+                                marks = update { it.copy(width = it.kind.width * value) }
+                            } else sizes = sizes + (tool to value)
+                        },
+                        onValueChangeFinished = {
+                            beforeSlide?.let { old -> val result = marks; marks = old; change(result) }
+                            beforeSlide = null
+                        },
+                        modifier = Modifier.weight(1f).padding(start = 12.dp),
                         valueRange = 0.5f..3f,
                         colors = SliderDefaults.colors(thumbColor = Brass, activeTrackColor = Brass),
                     )
