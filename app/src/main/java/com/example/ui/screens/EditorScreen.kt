@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.foundation.Image
 import com.example.ui.components.TitleStyleSheet
 import com.example.model.TypewriterFont
@@ -834,7 +835,11 @@ fun EditorScreen(
                             val textStyle = TextStyle(
                                 fontFamily = fontFamily,
                                 fontSize = settings.fontSizeSp.sp,
-                                lineHeight = (settings.fontSizeSp * settings.lineSpacingMultiplier).sp,
+                                lineHeight = if (RichTextHelper.maxFontSize(uiState.textFieldValue.text) > settings.fontSizeSp) {
+                                    TextUnit.Unspecified
+                                } else {
+                                    (settings.fontSizeSp * settings.lineSpacingMultiplier).sp
+                                },
                                 color = inkColor,
                                 letterSpacing = 0.2.sp,
                                 textAlign = settings.textAlignment.toComposeTextAlign(),
@@ -1040,13 +1045,20 @@ fun EditorScreen(
             )
         } else if (selectedSnippet.isNotEmpty()) {
             fun format(marker: String) = onTextChanged(RichTextHelper.toggleInlineWrap(uiState.textFieldValue, marker))
+            var showSizes by remember { mutableStateOf(false) }
+            if (showSizes) {
+                FontSizePicker(
+                    current = RichTextHelper.fontSizeAt(uiState.textFieldValue) ?: settings.fontSizeSp.toInt(),
+                    color = barColor,
+                    background = barBackground,
+                ) { onTextChanged(RichTextHelper.setFontSize(uiState.textFieldValue, it)) }
+            }
             ContextBar(
                 tools = listOf(
                     EditorTool("Bold selection", Icons.Default.FormatBold, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "**")) { format("**") },
                     EditorTool("Italic selection", Icons.Default.FormatItalic, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "*")) { format("*") },
                     EditorTool("Underline selection", Icons.Default.FormatUnderlined, active = RichTextHelper.isFormatActive(uiState.textFieldValue, "__")) { format("__") },
-                    EditorTool("Perbesar teks", label = "A+", active = RichTextHelper.isFormatActive(uiState.textFieldValue, "^^")) { format("^^") },
-                    EditorTool("Perkecil teks", label = "A−", active = RichTextHelper.isFormatActive(uiState.textFieldValue, ",,")) { format(",,") },
+                    EditorTool("Ukuran teks", label = "A", active = showSizes) { showSizes = !showSizes },
                     EditorTool("Coret", label = "S̶", active = RichTextHelper.isFormatActive(uiState.textFieldValue, "~~")) { format("~~") },
                     EditorTool("Stabilo", label = "🖍", active = RichTextHelper.isFormatActive(uiState.textFieldValue, "==")) { format("==") },
                     EditorTool("Normal (hapus format)", Icons.Default.FormatClear) { onTextChanged(RichTextHelper.clearFormatting(uiState.textFieldValue)) },
@@ -1136,7 +1148,7 @@ fun EditorScreen(
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = barBackground,
-                shadowElevation = 8.dp,
+                shadowElevation = 0.dp,
                 border = BorderStroke(0.6.dp, settings.accentColor.copy(alpha = 0.45f)),
                 modifier = Modifier.animateContentSize(),
             ) {
@@ -1331,7 +1343,7 @@ private fun FloatingWritingToolbar(
             shape = RoundedCornerShape(16.dp),
             color = barBg,
             tonalElevation = 4.dp,
-            shadowElevation = 6.dp,
+            shadowElevation = 0.dp,
             border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outline),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1514,4 +1526,23 @@ fun RenameDocumentDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         },
     )
+}
+
+/** Word-style point sizes: quick picks plus one-step buttons for anything from 3 to 72. */
+@Composable
+private fun FontSizePicker(current: Int, color: Color, background: Color, onPick: (Int) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).background(background, RoundedCornerShape(14.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = { onPick((current - 1).coerceAtLeast(3)) }) { Text("−", color = color) }
+        Text("$current pt", color = color)
+        TextButton(onClick = { onPick((current + 1).coerceAtMost(72)) }) { Text("+", color = color) }
+        androidx.compose.foundation.lazy.LazyRow(modifier = Modifier.weight(1f)) {
+            val sizes = listOf(3, 6, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72)
+            items(sizes.size) { i ->
+                TextButton(onClick = { onPick(sizes[i]) }) { Text("${sizes[i]}", color = color) }
+            }
+        }
+    }
 }

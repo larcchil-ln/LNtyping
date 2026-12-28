@@ -55,11 +55,20 @@ import com.example.widget.LNtypingWidgetActions
 class MainActivity : ComponentActivity() {
     private val pendingWidgetIntent = mutableStateOf<Intent?>(null)
 
+    /** A PDF handed over by another app through "Open with". */
+    private val externalPdf = mutableStateOf<android.net.Uri?>(null)
+
+    private fun takePdf(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW && intent.type == "application/pdf") externalPdf.value = intent.data
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent?.hasExtra(LNtypingWidgetActions.EXTRA_ACTION_TYPE) == true) {
             pendingWidgetIntent.value = intent
         }
+
+        takePdf(intent)
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -159,6 +168,9 @@ class MainActivity : ComponentActivity() {
                         .onSuccess { (title, content) -> viewModel.importDocument(title, content) }
                         .onFailure { err -> viewModel.notifyMessage("Import gagal: ${err.message}") }
                 }
+            }
+            LaunchedEffect(externalPdf.value) {
+                externalPdf.value?.let { pdfUri = it; externalPdf.value = null }
             }
             pdfUri?.let { uri ->
                 com.example.ui.screens.PdfViewerDialog(
@@ -354,6 +366,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        takePdf(intent)
         if (intent.hasExtra(LNtypingWidgetActions.EXTRA_ACTION_TYPE)) {
             pendingWidgetIntent.value = intent
         }

@@ -121,7 +121,7 @@ fun ContextBar(tools: List<EditorTool>, background: Color, color: Color, accent:
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = background,
-        shadowElevation = 6.dp,
+        shadowElevation = 0.dp,
         border = BorderStroke(0.8.dp, accent.copy(alpha = 0.6f)),
         modifier = Modifier
             .fillMaxWidth()

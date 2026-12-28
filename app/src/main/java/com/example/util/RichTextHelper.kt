@@ -81,8 +81,65 @@ object RichTextHelper {
     private val x1Regex = Regex("""~~(?=\S)([^~\n]+)(?<=\S)~~""")
     private val x2Regex = Regex("""==(?=\S)([^=\n]+)(?<=\S)==""")
     private val x3Regex = Regex(""",,(?=\S)([^,\n]+)(?<=\S),,""")
+    private val sizeRegex = Regex("""\^(\d{1,2})\^(?=\S)(.+?)(?<=\S)\^\1\^""")
     private val attachmentRegex = Regex("""!\[([^\]\n]*)\]\(([^)\s\n]+)\)""")
     private val linkRegex = Regex("""(?<!\!)\[([^\]\n]+)\]\(([^)\s\n]+)\)""")
+
+    private fun String.isSize() = length > 2 && startsWith('^') && endsWith('^') && this[1].isDigit()
+
+    fun maxFontSize(text: String): Int =
+        parse(text).spans.filter { it.kind.isSize() }.maxOfOrNull { it.kind.trim('^').toInt() } ?: 0
+
+    fun fontSizeAt(value: TextFieldValue): Int? = parse(value.text).spans
+        .firstOrNull { it.kind.isSize() && it.start < value.selection.max && value.selection.min < it.end }
+        ?.kind?.trim('^')?.toInt()
+
+    /** Gives only the selected characters a point size; text outside keeps its old size. */
+    fun setFontSize(value: TextFieldValue, size: Int): TextFieldValue {
+        val text = value.text
+        val from = value.selection.min
+        val to = value.selection.max
+        if (from == to) return value
+        val markup = parse(text)
+        val sizes = markup.spans.filter { it.kind.isSize() }
+        val drop = BooleanArray(text.length)
+        sizes.forEach {
+            for (i in it.open until it.start) drop[i] = true
+            for (i in it.end until it.close) drop[i] = true
+        }
+        // Size wanted for every character, then markers are written again from that.
+        val wanted = arrayOfNulls<String>(text.length)
+        sizes.forEach { for (i in it.start until it.end) wanted[i] = it.kind }
+        for (i in from until to) if (!markup.hidden[i]) wanted[i] = "^${size.coerceIn(3, 72)}^"
+        val out = StringBuilder()
+        var open: String? = null
+        var pending = 0 // trailing spaces stay outside the markers
+        var start = -1
+        var end = -1
+        fun closeRun() {
+            open?.let { out.insert(out.length - pending, it) }
+            open = null
+        }
+        for (i in text.indices) {
+            if (drop[i]) continue
+            val c = text[i]
+            val space = c.isWhitespace()
+            if (c == '\n' || (!space && wanted[i] != open)) closeRun()
+            if (!space && open == null && wanted[i] != null && !markup.hidden[i]) {
+                open = wanted[i]
+                out.append(open)
+            }
+            if (i >= from && i < to && !markup.hidden[i]) {
+                if (start < 0) start = out.length
+                end = out.length + 1
+            }
+            out.append(c)
+            pending = if (space) pending + 1 else 0
+        }
+        closeRun()
+        if (start < 0) return value
+        return TextFieldValue(out.toString(), TextRange(start, end))
+    }
 
     /** Safely normalizes user-entered URLs, rejecting unsafe schemes such as javascript:. */
     fun sanitizeUrl(raw: String): String? {
@@ -127,6 +184,15 @@ object RichTextHelper {
             spans += Span(LINK, m.range.first, label.first, label.last + 1, m.range.last + 1)
             hide(m.range.first, label.first)
             hide(label.last + 1, m.range.last + 1)
+        }
+        // Point sizes go before the other markers: "^12^text^12^".
+        sizeRegex.findAll(String(work)).toList().forEach { m ->
+            val marker = "^${m.groupValues[1]}^"
+            val open = m.range.first
+            val close = m.range.last + 1
+            spans += Span(marker, open, open + marker.length, close - marker.length, close)
+            hide(open, open + marker.length)
+            hide(close - marker.length, close)
         }
         // Repeat until stable so nested and stacked markers are all consumed.
         var changed = true
@@ -474,15 +540,16 @@ object RichTextHelper {
 
         val out = StringBuilder()
         val starts = IntArray(atoms.size)
+        val order = formatOrder + atoms.flatMap { it.marks }.filter { it.isSize() }.distinct()
         fun emit(first: Int, last: Int, level: Int) {
-            if (level == formatOrder.size) {
+            if (level == order.size) {
                 for (k in first until last) {
                     starts[k] = out.length
                     out.append(atoms[k].raw)
                 }
                 return
             }
-            val mark = formatOrder[level]
+            val mark = order[level]
             var k = first
             while (k < last) {
                 val on = mark in atoms[k].marks
@@ -685,7 +752,9 @@ object RichTextHelper {
                 ",," -> listOf(RelativeSizeSpan(0.8f))
                 "~~" -> listOf(StrikethroughSpan())
                 "==" -> listOf(BackgroundColorSpan(0x66FFD54F))
-                else -> listOf(ForegroundColorSpan(accentColor), UnderlineSpan())
+                else -> if (it.kind.isSize()) {
+                    listOf(RelativeSizeSpan(it.kind.trim('^').toInt() / 17f))
+                } else listOf(ForegroundColorSpan(accentColor), UnderlineSpan())
             }
             styles.forEach { style -> builder.setSpan(style, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         }
@@ -722,7 +791,7 @@ object RichTextHelper {
                 "^^" -> SpanStyle(fontSize = 1.35.em)
                 ",," -> SpanStyle(fontSize = 0.8.em)
                 "==" -> SpanStyle(background = Color(0x66FFD54F))
-                else -> null
+                else -> if (it.kind.isSize()) SpanStyle(fontSize = it.kind.trim('^').toInt().sp) else null
             }
             if (style != null) annotated.addStyle(style, toShown[it.start], toShown[it.end])
         }

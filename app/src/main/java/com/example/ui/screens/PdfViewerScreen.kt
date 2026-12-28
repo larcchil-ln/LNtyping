@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import androidx.compose.foundation.gestures.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -35,7 +41,11 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val renderer = remember(uri) {
         runCatching {
-            context.contentResolver.openFileDescriptor(uri, "r")?.let { PdfRenderer(it) }
+            // A local copy is always seekable, which PdfRenderer requires.
+            val file = java.io.File(context.cacheDir, "viewer.pdf")
+            file.delete()
+            context.contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use { input.copyTo(it) } }
+            PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY))
         }.getOrNull()
     }
     val lock = remember(uri) { Any() }
@@ -43,8 +53,28 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
     DisposableEffect(renderer) {
         onDispose { synchronized(lock) { closed = true; renderer?.close() } }
     }
+    // Rendered pages are kept, so scrolling back does not flash blank.
+    val cache = remember(uri) {
+        object : LruCache<Int, Bitmap>((Runtime.getRuntime().maxMemory() / 4).toInt()) {
+            override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
+        }
+    }
+    val renderWidth = (context.resources.displayMetrics.widthPixels * 3 / 2).coerceAtMost(1800)
+    fun render(index: Int): Bitmap? = synchronized(lock) {
+        cache.get(index) ?: if (closed || renderer == null) null else runCatching {
+            renderer.openPage(index).use { page ->
+                val height = (renderWidth.toLong() * page.height / page.width).toInt()
+                Bitmap.createBitmap(renderWidth, height, Bitmap.Config.ARGB_8888).also {
+                    it.eraseColor(android.graphics.Color.WHITE)
+                    page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    cache.put(index, it)
+                }
+            }
+        }.getOrNull()
+    }
     var zoom by remember { mutableFloatStateOf(1f) }
     val list = rememberLazyListState()
+    val sideways = rememberScrollState()
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(Desk).systemBarsPadding()) {
@@ -55,41 +85,51 @@ fun PdfViewerDialog(uri: Uri, onEditText: () -> Unit, onDismiss: () -> Unit) {
                     color = Color(0xFFF1E6CC), fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { zoom = (zoom - 0.25f).coerceAtLeast(1f) }) { Text("−", color = Brass) }
-                TextButton(onClick = { zoom = (zoom + 0.25f).coerceAtMost(3f) }) { Text("+", color = Brass) }
+                TextButton(onClick = { zoom = (zoom + 0.25f).coerceAtMost(4f) }) { Text("+", color = Brass) }
                 TextButton(onClick = onEditText) { Text("Edit teks", color = Brass) }
             }
             if (renderer == null) {
                 Text("PDF tidak bisa dibuka (mungkin terkunci).", color = Color.White, modifier = Modifier.padding(24.dp))
                 return@Column
             }
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.count { it.pressed } >= 2) {
+                                val old = zoom
+                                zoom = (old * event.calculateZoom()).coerceIn(1f, 4f)
+                                val factor = zoom / old
+                                val focus = event.calculateCentroid()
+                                val pan = event.calculatePan()
+                                if (focus != Offset.Unspecified) {
+                                    sideways.dispatchRawDelta((sideways.value + focus.x) * (factor - 1) - pan.x)
+                                    list.dispatchRawDelta((list.firstVisibleItemScrollOffset + focus.y) * (factor - 1) - pan.y)
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                },
+            ) {
                 val pageWidth = maxWidth * zoom
                 LazyColumn(
                     state = list,
-                    modifier = Modifier.horizontalScroll(rememberScrollState()).width(pageWidth).fillMaxHeight(),
+                    modifier = Modifier.horizontalScroll(sideways).width(pageWidth).fillMaxHeight(),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(renderer.pageCount) { index ->
-                        val bitmap by produceState<Bitmap?>(null, uri, index) {
-                            value = withContext(Dispatchers.IO) {
-                                synchronized(lock) {
-                                    if (closed) null else runCatching {
-                                        renderer.openPage(index).use { page ->
-                                            val w = 1600
-                                            val h = w * page.height / page.width
-                                            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
-                                                it.eraseColor(android.graphics.Color.WHITE)
-                                                page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                            }
-                                        }
-                                    }.getOrNull()
-                                }
-                            }
+                        val bitmap by produceState<Bitmap?>(cache.get(index), uri, index) {
+                            if (value == null) value = withContext(Dispatchers.IO) { render(index) }
                         }
                         val image = bitmap
                         if (image == null) {
-                            Box(Modifier.fillMaxWidth().aspectRatio(0.707f).background(Color(0xFFF4ECDA)))
+                            Box(Modifier.fillMaxWidth().aspectRatio(0.707f).background(Color(0xFFF4ECDA)), contentAlignment = Alignment.Center) {
+                                Text("Memuat halaman ${index + 1}…", color = Desk, fontFamily = FontFamily.Serif)
+                            }
                         } else {
                             Image(image.asImageBitmap(), "Halaman ${index + 1}", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
                         }
